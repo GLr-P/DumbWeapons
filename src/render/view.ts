@@ -1,15 +1,15 @@
 // Shows a fight: moves the models to where the physics says they are, turns events into gore and sound, slows time and points the camera.
 import * as THREE from 'three'
 import { Fight, DT, PARENT, BODY, HEAD, CHEST, PELVIS, FARM_R, FARM_L, WEAPON, OFF, PET, RADIUS, type Ev, type Fighter } from '../../shared/sim.ts'
-import type { Weapon, V3 } from '../../shared/weapon.ts'
-import { Arm, partMesh } from './models.ts'
+import type { Ammo, Weapon, V3 } from '../../shared/weapon.ts'
+import { Arm } from './models.ts'
 import { Robot } from './robot.ts'
 import { Beam, Magic } from './spells.ts'
 import { Props } from './props.ts'
 import { Chamber, reflections } from './chamber.ts'
 import { Gore } from './gore.ts'
 import { Post } from './post.ts'
-import { wound, type Stuff } from './stuff.ts'
+import { wound } from './stuff.ts'
 import { sfx, setRate, setMotor } from '../sfx.ts'
 
 const GLOW = ['#35e0ff', '#ff7a2a', '#fff04a', '#ff3b6b'], EMPTY = new THREE.Group(), PETS = 13, FLOATS = 14 * 7
@@ -17,16 +17,22 @@ export const COLORS = ['#f4c20d', '#1fa2d8', '#78b82a', '#a45cf0']
 const P = (v: V3) => ({ x: v[0], y: v[1], z: v[2] }), R = Math.random, a3 = new THREE.Vector3(), b3 = new THREE.Vector3(), qa = new THREE.Quaternion(), qb = new THREE.Quaternion()
 /** A robot with everything it carries. */
 class Kit {
-  bot: Robot; arm: Arm; off: Arm | null; pet: Arm | null; beam: Beam | null; all: THREE.Object3D[]; private wings: { o: THREE.Object3D; q: THREE.Quaternion; s: number }[] = []
+  bot: Robot; arm: Arm; off: Arm | null; pet: Arm | null; beam: Beam | null; all: THREE.Object3D[]; 
   constructor(w: Weapon, color: number) {
-    this.bot = new Robot(COLORS[color % COLORS.length], color, GLOW[color % GLOW.length], w.armor); this.arm = new Arm(w.parts); this.off = w.off && new Arm(w.off.parts); this.pet = w.pet && new Arm(w.pet.parts); this.beam = w.style === 'beam' ? new Beam(w.glow) : null
-    if (this.pet) w.pet!.parts.forEach((p, i) => { const o = this.pet!.group.children[i]; if (o && p.s === 'wing') this.wings.push({ o, q: o.quaternion.clone(), s: p.at[0] < 0 ? -1 : 1 }) })
+    this.bot = new Robot(COLORS[color % COLORS.length], color, GLOW[color % GLOW.length], w.armor); this.arm = new Arm(w.parts); this.off = w.off && new Arm(w.off.parts); this.pet = w.pet && new Arm(w.pet.parts, w.pet.move === 'fly'); this.beam = w.moves.includes('beam') ? new Beam(w.glow) : null
     this.all = [...this.bot.parts, this.arm.group, ...(this.off ? [this.off.group] : []), ...(this.pet ? [this.pet.group] : []), ...(this.beam ? [this.beam.mesh] : [])]
   }
   /** The model of a physics piece. */
   piece(p: number): THREE.Object3D { return p === WEAPON ? this.arm.group : p === OFF ? this.off?.group ?? EMPTY : p === PETS ? this.pet?.group ?? EMPTY : this.bot.parts[p] }
-  flap(t: number) { for (const w of this.wings) w.o.quaternion.copy(w.q).premultiply(qa.setFromAxisAngle(b3.set(0, 0, 1), Math.sin(t * 22) * 0.55 * w.s)) }
+  flap(t: number) { for (const w of this.pet?.wings ?? []) w.o.quaternion.setFromAxisAngle(b3.set(0, 0, 1), Math.sin(t * 22) * 0.55 * w.s) }
   dispose() { this.bot.dispose(); this.arm.dispose(); this.off?.dispose(); this.pet?.dispose(); this.beam?.dispose() }
+}
+const SWISH: Record<string, string> = { fire: '#ff7a1e', ice: '#7fdcff', electric: '#8fb4ff', explode: '#ffb02e', poison: '#8dff3a', swarm: '#ffd23a', goo: '#ff6ad0', loud: '#ffffff', bounce: '#ff8ad8', drain: '#ff2a4a' }
+const ROWS = 14, FINE = 4
+/** The swish behind a weapon: a smooth curve through where it has been. */
+function swish(p: Float32Array, out: Float32Array) {
+  let o = 0; for (let i = 0; i < ROWS - 1; i++) for (let s = 0; s < FINE; s++) { const t = s / FINE, a = Math.max(0, i - 1) * 6, b = i * 6, c = (i + 1) * 6, d = Math.min(ROWS - 1, i + 2) * 6; for (let k = 0; k < 6; k++) out[o++] = 0.5 * (2 * p[b + k] + (p[c + k] - p[a + k]) * t + (2 * p[a + k] - 5 * p[b + k] + 4 * p[c + k] - p[d + k]) * t * t + (3 * p[b + k] - p[a + k] - 3 * p[c + k] + p[d + k]) * t * t * t) }
+  for (let k = 0; k < 6; k++) out[o++] = p[(ROWS - 1) * 6 + k]
 }
 interface Body { kit: Kit; bot: Robot; arm: Arm; pre: Float32Array; now: Float32Array; pain: number; bleed: { p: number; a: THREE.Vector3; t: number }[]; bees: { a: number; r: number; h: number; s: number }[]; trail: THREE.Mesh; tn: number; tp: Float32Array }
 export class View {
@@ -37,22 +43,25 @@ export class View {
   onEnd: ((winner: number) => void) | null = null; onKill: ((i: number, by: number, how: string) => void) | null = null
   private r: THREE.WebGLRenderer; private post: Post; private b: Body[] = []; private acc = 0; private t = 0; private stop = 0; private slow = 0; private slowTo = 1; private shake = 0; private kick = 0; private ended = false; private after = 0
   private look = new THREE.Vector3(0, 1, 0); private from = new THREE.Vector3(0, 4, 9); private ang = 0.5; private focus: { i: number; p: number; t: number } | null = null
-  private stage: { kit: Kit; g: THREE.Group; t: number; w: Weapon } | null = null; private magic = new Magic(); private props: Props | null = null; private big = 1; private tint: Record<string, string> = {}; private loose: { o: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; r: number; rest: boolean }[] = []; private shots = new Map<object, { g: THREE.Group; m: Stuff[]; pre: V3; now: V3; magic: string }>(); private flash: THREE.PointLight; private cw = 0; private ch = 0; private beeMesh: THREE.InstancedMesh
+  private stage: { kit: Kit; g: THREE.Group; t: number; w: Weapon } | null = null; private magic = new Magic(); private props: Props | null = null; private big = 1; private tint: Record<string, string> = {}; private loose: { o: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; r: number; rest: boolean }[] = []; private rounds = new Map<string, { a: Arm; r: number }>(); private shots = new Map<object, { g: THREE.Group; pre: V3; now: V3; magic: string }>(); private flash: THREE.PointLight; private cw = 0; private ch = 0; private beeMesh: THREE.InstancedMesh
   constructor(canvas: HTMLCanvasElement) {
     const r = (this.r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })); r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.toneMapping = THREE.NoToneMapping; r.outputColorSpace = THREE.LinearSRGBColorSpace
-    this.post = new Post(r); this.post.mood = { shade: '#12262a', dark: 0.62 }; this.scene.background = new THREE.Color('#07090a'); this.scene.environment = reflections(r); this.scene.environmentIntensity = 0.38; this.scene.fog = new THREE.Fog('#0b1112', 14, 34)
+    this.post = new Post(r); this.post.mood = { shade: '#12203a', dark: 0.6 }; this.scene.background = new THREE.Color('#05070b'); this.scene.environment = reflections(r); this.scene.environmentIntensity = 0.38; this.scene.fog = new THREE.Fog('#0a1220', 13, 34)
     this.flash = new THREE.PointLight('#ffb35a', 0, 9, 1.6); this.beeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.02, 8, 6).scale(0.8, 0.8, 1.5), new THREE.MeshStandardMaterial({ roughness: 0.4 }), 240); this.beeMesh.setColorAt(0, new THREE.Color(1, 1, 1)); this.beeMesh.count = 0; this.beeMesh.frustumCulled = false
+    this.chamber.paint(this.r)
     this.scene.add(this.chamber.group, this.gore.group, this.magic.group, this.flash, this.beeMesh); this.size()
   }
+  /** Draws less, while a big screen on the same computer needs the graphics card. */
+  calm(on: boolean) { const n = on ? 3 : 0; if (this.post.least !== n) { this.post.least = n; this.size() } }
   size() { const c = this.r.domElement, w = c.clientWidth, h = c.clientHeight; if (!w || !h) return; this.cw = w; this.ch = h; this.post.size(w, h); this.camera.aspect = w / h; this.camera.fov = w / h < 0.8 ? 54 : 40; this.camera.updateProjectionMatrix() }
   // ---- fights ----
   start(ws: Weapon[], colors: number[], seed: number, twists: string[] = []) {
-    this.end(); this.gore.clear(); this.chamber.floor.clear(); const f = (this.fight = new Fight(ws, seed, twists)); this.big = twists.includes('heads') ? 1.75 : 1; this.lights(twists.includes('dark')); this.props = new Props(f); this.scene.add(this.props.group); this.ended = false; this.after = 0; this.acc = 0; this.slow = this.stop = 0; this.slowTo = 1; this.focus = null; this.mode = 'watch'; this.ang = R() * 6
+    this.end(); this.gore.clear(); this.chamber.floor.clear(); this.chamber.say('DUMB WEAPONS'); const f = (this.fight = new Fight(ws, seed, twists)); this.big = twists.includes('heads') ? 1.75 : 1; this.lights(twists.includes('dark')); this.props = new Props(f); this.scene.add(this.props.group); this.ended = false; this.after = 0; this.acc = 0; this.slow = this.stop = 0; this.slowTo = 1; this.focus = null; this.mode = 'watch'; this.ang = R() * 6
     f.f.forEach((g, i) => {
       const kit = new Kit(ws[i], colors[i]), { bot, arm } = kit; this.scene.add(...kit.all)
-      const tg = new THREE.BufferGeometry(), N = 14; tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 6), 3)); tg.setAttribute('k', new THREE.BufferAttribute(new Float32Array(Array.from({ length: N * 2 }, (_, j) => 1 - Math.floor(j / 2) / (N - 1))), 1)); const ix: number[] = []; for (let j = 0; j < N - 1; j++) ix.push(j * 2, j * 2 + 1, j * 2 + 2, j * 2 + 1, j * 2 + 3, j * 2 + 2); tg.setIndex(ix)
-      const trail = new THREE.Mesh(tg, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { a: { value: 0 } }, vertexShader: 'attribute float k; varying float v; void main() { v = k; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }', fragmentShader: 'varying float v; uniform float a; void main() { gl_FragColor = vec4(vec3(.9, .95, 1.), v * v * a); }' })); trail.frustumCulled = false; this.scene.add(trail)
-      const b: Body = { kit, bot, arm, pre: new Float32Array(FLOATS), now: new Float32Array(FLOATS), pain: 0, bleed: [], bees: Array.from({ length: 26 }, () => ({ a: R() * 7, r: 0.12 + R() * 0.38, h: R(), s: 5 + R() * 8 })), trail, tn: 0, tp: new Float32Array(N * 6) }; this.b.push(b); this.grab(g, b); b.pre.set(b.now)
+      const tg = new THREE.BufferGeometry(), N = (ROWS - 1) * FINE + 1; tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 6), 3)); tg.setAttribute('k', new THREE.BufferAttribute(new Float32Array(Array.from({ length: N * 2 }, (_, j) => 1 - Math.floor(j / 2) / (N - 1))), 1)); tg.setAttribute('e', new THREE.BufferAttribute(new Float32Array(Array.from({ length: N * 2 }, (_, j) => 1 - (j % 2))), 1)); const ix: number[] = []; for (let j = 0; j < N - 1; j++) ix.push(j * 2, j * 2 + 1, j * 2 + 2, j * 2 + 1, j * 2 + 3, j * 2 + 2); tg.setIndex(ix)
+      const trail = new THREE.Mesh(tg, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { a: { value: 0 }, c: { value: new THREE.Color(SWISH[g.w.effect] ?? '#cfe4ff') } }, vertexShader: 'attribute float k, e; varying float v, w; void main() { v = k; w = e; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }', fragmentShader: 'varying float v, w; uniform float a; uniform vec3 c; void main() { float f = v * v * (w * w * .8 + .9 * smoothstep(.86, 1., w)); gl_FragColor = vec4(mix(c, vec3(1.), .25 * w * v) * f * a * 2.4, 1.); }' })); trail.frustumCulled = false; this.scene.add(trail)
+      const b: Body = { kit, bot, arm, pre: new Float32Array(FLOATS), now: new Float32Array(FLOATS), pain: 0, bleed: [], bees: Array.from({ length: 26 }, () => ({ a: R() * 7, r: 0.12 + R() * 0.38, h: R(), s: 5 + R() * 8 })), trail, tn: 0, tp: new Float32Array(ROWS * 6) }; this.b.push(b); this.grab(g, b); b.pre.set(b.now)
     })
     this.post.prepare(this.scene, this.camera)
   }
@@ -61,9 +70,10 @@ export class View {
     if (this.props) { this.scene.remove(this.props.group); this.props.dispose(); this.props = null } this.lights(false)
     for (const b of this.b) { this.scene.remove(...b.kit.all, b.trail); b.trail.geometry.dispose(); (b.trail.material as THREE.Material).dispose(); b.kit.dispose() }
     for (const l of this.loose) this.scene.remove(l.o); this.loose = []; this.magic.clear()
-    for (const s of this.shots.values()) this.freeShot(s); this.shots.clear(); this.b = []; this.fight?.free(); this.fight = null; this.unshow()
+    for (const s of this.shots.values()) this.scene.remove(s.g); this.shots.clear(); for (const o of this.rounds.values()) o.a.dispose(); this.rounds.clear(); this.b = []; this.fight?.free(); this.fight = null; this.unshow()
   }
-  private freeShot(s: { g: THREE.Group; m: Stuff[] }) { this.scene.remove(s.g); s.g.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose() }); s.m.forEach((m) => m.dispose()) }
+  /** What a weapon or spell throws. Built once per fight, every shot is a cheap copy. */
+  private round(i: number, magic: boolean, a: Ammo) { const k = `${i}${magic}`; let o = this.rounds.get(k); if (!o) { o = { r: a.r, a: new Arm(a.parts?.length ? a.parts : [{ s: a.s, size: a.s === 'blade' ? [a.r, a.r * 3.2, a.r * 0.3] : [a.r * 2, a.r * 2, a.r * 2], at: [0, 0, 0], q: [0, 0, 0, 1], c: a.c, m: a.m }]) }; this.rounds.set(k, o) } const g = o.a.group.clone(); g.scale.setScalar(a.r / o.r); return g }
   private grab(f: Fighter, b: Body) { b.pre.set(b.now); f.b.forEach((r, p) => { if (f.gone[p]) return; const t = r.translation(), q = r.rotation(); b.now.set([t.x, t.y, t.z, q.x, q.y, q.z, q.w], p * 7) }); if (f.pet && !f.pet.dead) { const t = f.pet.b.translation(), q = f.pet.b.rotation(); b.now.set([t.x, t.y, t.z, q.x, q.y, q.z, q.w], PETS * 7) } }
   /** One robot with its whole loadout under the lamp, before the fight. */
   show(w: Weapon, color = 0) { this.unshow(); this.gore.clear(); this.mode = 'show'; const kit = new Kit(w, color), g = new THREE.Group(); g.add(...kit.all); this.scene.add(g); this.stage = { kit, g, t: 0, w }; this.pose(this.stage) }
@@ -73,7 +83,7 @@ export class View {
     const turn = [new THREE.Quaternion(), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.04 + br, 0.12, 0)), new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.02 - br, Math.sin(t * 1.4) * 0.25, 0)), dir(-0.55, -0.8, 0.12 + br), dir(-0.35, 0.1 + br, 0.95), s.w.off?.kind === 'shield' ? dir(0.35, -0.75, 0.5) : dir(0.55, -0.8, 0.12 - br), s.w.off?.kind === 'shield' ? dir(-0.1, 0.2, 0.95) : dir(0.35, 0.1 - br, 0.95), dir(-0.22, -1, 0.1), dir(-0.06, -1, -0.08), dir(0.22, -1, 0.04), dir(0.06, -1, -0.1)]
     for (let p = 0; p < 11; p++) { q[p] = turn[p]; at[p] = p ? at[PARENT[p]].clone().add(new THREE.Vector3(...BODY[p].par).applyQuaternion(q[PARENT[p]])).sub(new THREE.Vector3(...BODY[p].self).applyQuaternion(q[p])) : new THREE.Vector3(0, 0.975, 0); s.kit.bot.parts[p].position.copy(at[p]); s.kit.bot.parts[p].quaternion.copy(q[p]) }
     const hand = (f: number, g: THREE.Object3D | undefined, z: number, tilt: number) => { if (!g) return; g.quaternion.setFromEuler(new THREE.Euler(0.12, 0, tilt)); g.position.copy(at[f]).add(a3.set(0, -0.17, 0).applyQuaternion(q[f])).add(a3.set(0, 0, z).applyQuaternion(g.quaternion)) }
-    hand(FARM_R, s.kit.arm.group, 0, 0.3 + br); hand(FARM_L, s.kit.off?.group, s.w.off?.kind === 'shield' ? 0.07 : 0, s.w.off?.kind === 'shield' ? 0 : -0.3 - br)
+    hand(FARM_R, s.kit.arm.group, 0, 0.62 + br); hand(FARM_L, s.kit.off?.group, s.w.off?.kind === 'shield' ? 0.07 : 0, s.w.off?.kind === 'shield' ? 0 : -0.3 - br)
     if (s.kit.pet && s.w.pet) { s.kit.pet.group.position.set(s.w.pet.move === 'fly' ? 0.72 : 0.85, s.w.pet.move === 'fly' ? 1.75 + Math.sin(t * 4) * 0.06 : s.w.pet.r + Math.max(0, Math.sin(t * 7)) * (s.w.pet.move === 'hop' ? 0.12 : 0.03), 0.3); s.kit.pet.group.rotation.y = Math.sin(t * 2) * 0.3; if (s.w.pet.move === 'fly') s.kit.flap(t) }
     s.kit.bot.face01(0, false, t > 2.2, t, 2.6)
   }
@@ -91,24 +101,25 @@ export class View {
     if (this.fight && this.mode === 'watch') this.run(sd)
     this.gore.newBolts(); this.live(sd); this.gore.update(sd); this.magic.update(sd); this.debris(sd); this.chamber.floor.flush(this.r); this.chamber.update(sd, this.t)
     this.flash.intensity *= Math.max(0, 1 - dt * 9); this.shake *= Math.max(0, 1 - dt * 5); this.kick *= Math.max(0, 1 - dt * 6); this.post.kick = this.kick
-    this.aim(dt); this.off.forEach((o, i) => { this.off[i] = o + (this.aside[i] - o) * Math.min(1, dt * 4) }); this.camera.setViewOffset(this.cw, this.ch, -this.off[0] * this.cw, this.off[1] * this.ch, this.cw, this.ch); this.post.render(this.scene, this.camera); setMotor(this.quiet ? 0 : 0.05 + this.chamber.busy * 0.25)
+    if (this.fight) { let r = 0; for (const g of this.fight.f) if (!g.gone[CHEST]) { const p = this.b[g.i].now, l = Math.hypot(p[CHEST * 7], p[CHEST * 7 + 2]); if (l > r) { r = l; a3.set(p[CHEST * 7], 0, p[CHEST * 7 + 2]) } } this.chamber.near(a3.x, a3.z, Math.min(1, dt * 5)) }
+    this.aim(dt); this.off.forEach((o, i) => { this.off[i] = o + (this.aside[i] - o) * Math.min(1, dt * 4) }); this.camera.setViewOffset(this.cw, this.ch, -this.off[0] * this.cw, this.off[1] * this.ch, this.cw, this.ch); this.chamber.mirror(this.r, this.scene, this.camera, this.post.wide, this.post.high, this.post.shine); this.post.render(this.scene, this.camera); setMotor(this.quiet ? 0 : 0.05 + this.chamber.busy * 0.25)
   }
   private now = 1
   private run(sd: number) {
     const f = this.fight!; this.acc += sd; let n = 0
-    while (this.acc >= DT && n++ < 10) { this.acc -= DT; f.step(); f.f.forEach((g, i) => this.grab(g, this.b[i])); for (const s of f.shots) if (s.on) { const t = s.b.translation(), o = this.shots.get(s); if (o) { o.pre = o.now; o.now = [t.x, t.y, t.z] } else { const g = new THREE.Group(), m: Stuff[] = [], a = s.ammo; partMesh({ s: a.s, size: a.s === 'blade' ? [a.r, a.r * 3.2, a.r * 0.3] : [a.r * 2, a.r * 2, a.r * 2], at: [0, 0, 0], q: [0, 0, 0, 1], c: a.c, m: a.m }, g, m); this.scene.add(g); this.shots.set(s, { g, m, pre: [t.x, t.y, t.z], now: [t.x, t.y, t.z], magic: s.magic ? f.f[s.i].w.spell!.c : '' }) } } for (const e of f.ev) this.event(e); f.ev.length = 0 }
+    while (this.acc >= DT && n++ < 10) { this.acc -= DT; f.step(); f.f.forEach((g, i) => this.grab(g, this.b[i])); for (const s of f.shots) if (s.on) { const t = s.b.translation(), o = this.shots.get(s); if (o) { o.pre = o.now; o.now = [t.x, t.y, t.z] } else { const g = this.round(s.i, s.magic, s.ammo); this.scene.add(g); this.shots.set(s, { g, pre: [t.x, t.y, t.z], now: [t.x, t.y, t.z], magic: s.magic ? f.f[s.i].w.spell!.c : '' }) } } for (const e of f.ev) this.event(e); f.ev.length = 0 }
     if (n > 10) this.acc = 0
     this.props?.update(f, f.t, sd); if (f.vacuum) this.snd(sfx.vacuum)
-    if (f.over && !this.ended && (this.after += sd) > 1.5) { this.ended = true; this.chamber.cheer = 3; this.onEnd?.(f.winner) }
+    if (f.over && !this.ended && (this.after += sd) > 1.5) { this.ended = true; this.chamber.cheer = 4; this.chamber.say('WINNER'); this.onEnd?.(f.winner) }
     const u = this.acc / DT
     f.f.forEach((g, i) => {
       const b = this.b[i]; for (let p = 0; p <= PETS; p++) { const o = b.kit.piece(p), k = p * 7, no = p === PETS ? !g.pet || g.pet.dead : p >= g.b.length || g.gone[p]; o.visible = !no; if (no) continue; o.position.fromArray(b.pre, k).lerp(a3.fromArray(b.now, k), u); o.quaternion.copy(qa.fromArray(b.pre, k + 3).slerp(qb.fromArray(b.now, k + 3), u)); if (p === HEAD && this.big > 1) { o.scale.setScalar(this.big); o.position.add(a3.set(0, 0.13, 0).applyQuaternion(o.quaternion)) } o.updateMatrixWorld() }
       b.pain = Math.max(g.shock > 0 || g.swarm > 0 || g.burn > 0 ? 0.8 : g.hp < 30 ? 0.35 : 0, b.pain - sd * 1.6); { const off = g.dead ? f.t - g.deadAt : 0; b.bot.face01(Math.min(1, b.pain), g.dead, f.over && f.winner === i, this.t, g.dead ? (off > 1.4 ? 0.04 : R() < 0.5 ? 2.4 : 0.1) : g.hp < 30 && R() < 0.15 ? 0.4 : g.cast ? 6 : 2.6) } b.kit.beam?.set(g.beam, this.t); if (g.pet && g.w.pet!.move === 'fly') b.kit.flap(f.t)
       // Smear behind a moving weapon.
       const w = g.w, tip = a3.set(0, w.reach, 0).applyMatrix4(b.arm.group.matrixWorld), mid = b3.set(0, w.reach * 0.45, 0).applyMatrix4(b.arm.group.matrixWorld), tp = b.tp
-      if (sd > 0) { if (!b.tn) for (let j = 0; j < 14; j++) tp.set([tip.x, tip.y, tip.z, mid.x, mid.y, mid.z], j * 6); b.tn = 1; tp.copyWithin(6, 0, 13 * 6); tp.set([tip.x, tip.y, tip.z, mid.x, mid.y, mid.z], 0); const v = Math.hypot(tp[0] - tp[12], tp[1] - tp[13], tp[2] - tp[14]) / Math.max(0.004, sd * 2), m = b.trail.material as THREE.ShaderMaterial; m.uniforms.a.value += (Math.min(0.3, Math.max(0, v - 6) * 0.03) * (g.gone[WEAPON] ? 0 : 1) - m.uniforms.a.value) * 0.4; (b.trail.geometry.attributes.position as THREE.BufferAttribute).copyArray(tp).needsUpdate = true }
+      if (sd > 0) { if (!b.tn) for (let j = 0; j < 14; j++) tp.set([tip.x, tip.y, tip.z, mid.x, mid.y, mid.z], j * 6); b.tn = 1; tp.copyWithin(6, 0, 13 * 6); tp.set([tip.x, tip.y, tip.z, mid.x, mid.y, mid.z], 0); const v = Math.hypot(tp[0] - tp[12], tp[1] - tp[13], tp[2] - tp[14]) / Math.max(0.004, sd * 2), m = b.trail.material as THREE.ShaderMaterial; m.uniforms.a.value += (Math.min(0.3, Math.max(0, v - 6) * 0.03) * (g.gone[WEAPON] ? 0 : 1) - m.uniforms.a.value) * 0.4; const pa = b.trail.geometry.attributes.position as THREE.BufferAttribute; swish(tp, pa.array as Float32Array); pa.needsUpdate = true }
     })
-    for (const [s, o] of this.shots) { if (!(s as { on: boolean }).on) { this.freeShot(o); this.shots.delete(s); continue } o.g.position.set(o.pre[0] + (o.now[0] - o.pre[0]) * u, o.pre[1] + (o.now[1] - o.pre[1]) * u, o.pre[2] + (o.now[2] - o.pre[2]) * u); const v = a3.set(o.now[0] - o.pre[0], o.now[1] - o.pre[1], o.now[2] - o.pre[2]); if (v.lengthSq() > 1e-6) o.g.quaternion.setFromUnitVectors(b3.set(0, 1, 0), v.normalize()); if (o.magic && sd > 0) { this.gore.puff(o.g.position, { c: o.magic, hdr: 3, size: 0.3, grow: -0.4, life: 0.3, add: true, spread: 0.04 }, 2) } }
+    for (const [s, o] of this.shots) { if (!(s as { on: boolean }).on) { this.scene.remove(o.g); this.shots.delete(s); continue } o.g.position.set(o.pre[0] + (o.now[0] - o.pre[0]) * u, o.pre[1] + (o.now[1] - o.pre[1]) * u, o.pre[2] + (o.now[2] - o.pre[2]) * u); const v = a3.set(o.now[0] - o.pre[0], o.now[1] - o.pre[1], o.now[2] - o.pre[2]); if (v.lengthSq() > 1e-6) o.g.quaternion.setFromUnitVectors(b3.set(0, 1, 0), v.normalize()); if (o.magic && sd > 0) { this.gore.puff(o.g.position, { c: o.magic, hdr: 3, size: 0.3, grow: -0.4, life: 0.3, add: true, spread: 0.04 }, 2) } }
   }
   /** Armor plates that came off. */
   private debris(sd: number) { for (const l of this.loose) { if (l.rest) continue; const p = l.o.position; l.v.y -= 14 * sd; p.addScaledVector(l.v, sd); l.o.quaternion.premultiply(qa.setFromAxisAngle(a3.copy(l.w).normalize(), l.w.length() * sd)); const r = Math.hypot(p.x, p.z); if (r < RADIUS && p.y < l.r && p.y > -0.5) { p.y = l.r; if (Math.abs(l.v.y) > 1.5) this.snd(() => sfx.clank()); l.v.y *= -0.35; l.v.x *= 0.6; l.v.z *= 0.6; l.w.multiplyScalar(0.5); if (l.v.length() < 0.4) l.rest = true } if (r > 7.4) { l.v.x *= -0.3; l.v.z *= -0.3; p.x *= 7.4 / r; p.z *= 7.4 / r } if (p.y < -2.4) { l.rest = true; l.o.visible = false } } }
@@ -139,6 +150,7 @@ export class View {
   private event(e: Ev) {
     const g = this.gore, f = this.fight!
     if (e.k === 'swing') return this.snd(() => sfx.whoosh(e.heavy))
+    if (e.k === 'dodge') { this.snd(() => sfx.whoosh(1)); for (let i = 0; i < 4; i++) g.puff({ x: e.at[0], y: 0.05, z: e.at[2] }, { c: '#8d918c', size: 0.22, grow: 0.7, life: 0.4, speed: 0.9, spread: 0.16 }); return }
     if (e.k === 'slam') { this.snd(() => sfx.slam(e.v)); for (let i = 0; i < 3; i++) g.puff({ x: e.at[0], y: 0.05, z: e.at[2] }, { c: '#6d706c', size: 0.3, grow: 0.8, life: 0.5, speed: 0.8, spread: 0.1 }); return }
     if (e.k === 'clash') { g.tint = [9, 5, 1.6]; g.sparks(P(e.at), 26, 5); this.light(e.at, '#ffd08a', 30); this.snd(() => sfx.clash(e.v)); return }
     if (e.k === 'shot') { g.puff(P(e.at), { c: '#ffb04a', hdr: 4, size: 0.4, grow: 1, life: 0.09, add: true }, 2); g.puff(P(e.at), { c: '#77746e', size: 0.22, grow: 0.9, life: 0.6, speed: 0.7, spread: 0.05 }, 4); this.light(e.at, '#ffb35a', 40); this.snd(sfx.shot); return }
@@ -156,13 +168,13 @@ export class View {
     if (e.k === 'hit') {
       const by = this.b[e.by], p = P(e.at), d = P(e.dir), big = e.dmg > 11; b.pain = 1; this.hurtAt(b, e.part, e.at, e.dir, 0.05 + Math.min(0.13, e.dmg * 0.006) + e.sharp * 0.03); b.bot.each(e.part, (m) => { m.u.flash.value = 0.5 })
       g.spray(p, d, 26 + e.dmg * 5 + e.sharp * 40, 3 + e.dmg * 0.13, e.sharp > 0.4 ? 0.35 : 0.6); if (big) g.chunk('gear', p, 1 + Math.floor(e.dmg / 9), 3, 0.028); if (big && R() < 0.5) g.chunk('cable', p, 1, 3, 0.02); g.tint = [9, 6, 2.4]; g.sparks(p, 4 + Math.floor(e.dmg * 0.8), 4)
-      if (by && f.f[e.by].w.style !== 'shoot') for (const m of by.arm.mats) m.u.gore.value = Math.min(1, m.u.gore.value + 0.05 + e.dmg * 0.006)
+      if (by && f.f[e.by].atk && !/shoot|burst|spray|lob|beam/.test(f.f[e.by].atk!.kind)) for (const m of by.arm.mats) m.u.gore.value = Math.min(1, m.u.gore.value + 0.05 + e.dmg * 0.006)
       this.stop = big ? 0.07 : 0.03; this.shake = Math.max(this.shake, 0.04 + e.dmg * 0.007); if (big) this.kick = Math.max(this.kick, 0.5); this.snd(() => (e.sharp > 0.4 ? sfx.slice(e.dmg) : sfx.thud(e.dmg))); if (e.dmg > 15 || R() < 0.12) this.snd(sfx.scream)
       const x = e.fx; if (x === 'fire') { g.puff(p, { c: '#ff7a1c', hdr: 3, size: 0.4, grow: 1, life: 0.4, add: true, speed: 2 }, 10); this.light(e.at, '#ff8a3a', 50); this.snd(sfx.fire) } if (x === 'ice') { g.chunk('ice', p, 7, 3.4, 0.03); g.puff(p, { c: '#cfeaf5', size: 0.3, grow: 1, life: 0.6, speed: 1 }, 6); this.snd(sfx.ice) } if (x === 'electric') { g.tint = [2, 5, 11]; g.sparks(p, 30, 6); this.light(e.at, '#7fc4ff', 90); this.snd(sfx.zap) } if (x === 'goo') { g.spray(p, d, 60, 3, 0.8, 1.3, 2); this.snd(sfx.splat) } if (x === 'poison') { g.spray(p, d, 30, 3, 0.7, 1, 3); this.snd(sfx.splat) } if (x === 'bounce') this.snd(sfx.boing)
       return
     }
     if (e.k === 'cut') {
-      b.bot.cut(e.part); const par = PARENT[e.part], icy = f.f[e.i].how === 'shattered'; const s = new THREE.Vector3(...BODY[e.part].self), q = new THREE.Vector3(...BODY[e.part].par); b.bleed.push({ p: par, a: q, t: icy ? 5 : 0 }, { p: e.part, a: s, t: 3 })
+      this.chamber.cheer = Math.max(this.chamber.cheer, 1); b.bot.cut(e.part); const par = PARENT[e.part], icy = f.f[e.i].how === 'shattered'; const s = new THREE.Vector3(...BODY[e.part].self), q = new THREE.Vector3(...BODY[e.part].par); b.bleed.push({ p: par, a: q, t: icy ? 5 : 0 }, { p: e.part, a: s, t: 3 })
       b.bot.each(e.part, (m) => wound(m, s, 0.12)); b.bot.each(par, (m) => wound(m, q, 0.13)); g.spray(P(e.at), { x: 0, y: 0.8, z: 0 }, e.part < 3 ? 260 : 130, 4.4, 0.7, 1.15); g.chunk('gear', P(e.at), e.part < 3 ? 7 : 3, 2.6, 0.034); g.chunk('bolt', P(e.at), 4, 2.6, 0.014); g.chunk('cable', P(e.at), 3, 2.6, 0.02); g.tint = [9, 6, 2.4]; g.sparks(P(e.at), 40, 6); if (icy) g.chunk('ice', P(e.at), 6, 3.5, 0.045)
       this.snd(sfx.cut); this.shake = Math.max(this.shake, 0.16); if (!f.f[e.i].dead) { this.slowdown(0.35, 0.3); this.snd(sfx.scream) } return
     }
@@ -185,7 +197,7 @@ export class View {
     if (e.k === 'pop') { g.tint = [9, 6, 2.4]; g.sparks(P(e.at), 60, 9); g.spray(P(e.at), { x: 0, y: 0.6, z: 0 }, 420, 5.5, 1, 1.25); g.chunk('gear', P(e.at), 16, 4.2, 0.045); g.chunk('bolt', P(e.at), 8, 4.5, 0.02); g.chunk('cable', P(e.at), 6, 4, 0.025); b.bot.cut(HEAD); b.bleed.push({ p: CHEST, a: new THREE.Vector3(...BODY[HEAD].par), t: 0 }); this.snd(sfx.pop); this.shake = 0.35; this.kick = 1; return }
     if (e.k === 'chew') { this.chamber.busy = 1; if (e.part >= WEAPON && e.part !== PET) { g.chunk('bit', P(e.at), 14, 5, 0.05); g.tint = [9, 5, 1.6]; g.sparks(P(e.at), 60, 8) } else { const n = e.part < 2 ? 330 : 90; g.spray(P([e.at[0], e.at[1] + 0.3, e.at[2]]), { x: -e.at[0] * 0.05, y: 1.25, z: -e.at[2] * 0.05 }, n, 8.5, 0.32, 1.5); g.chunk('gear', P(e.at), e.part < 2 ? 12 : 3, 6.4, 0.05); g.chunk('bolt', P(e.at), 2, 6, 0.02) } this.shake = Math.max(this.shake, 0.2); this.snd(sfx.chew); return }
     if (e.k === 'die') {
-      this.focus = { i: e.i, p: CHEST, t: 2.2 }; this.kick = 1; const last = f.f.filter((x) => !x.dead).length <= 1; this.slowdown(last ? 2.1 : 0.9, last ? 0.13 : 0.22); this.snd(sfx.slow); this.snd(sfx.scream); this.onKill?.(e.i, e.by, e.how)
+      this.focus = { i: e.i, p: CHEST, t: 2.2 }; this.kick = 1; const last = f.f.filter((x) => !x.dead).length <= 1; this.slowdown(last ? 2.1 : 0.9, last ? 0.13 : 0.22); this.snd(sfx.slow); this.snd(sfx.scream); this.onKill?.(e.i, e.by, e.how); this.chamber.cheer = 2; this.chamber.say(e.how.toUpperCase())
       if (e.how === 'exploded') { g.spray(P(e.at), { x: 0, y: 0.7, z: 0 }, 600, 7, 1, 1.4); g.chunk('gear', P(e.at), 30, 6, 0.055); g.chunk('bolt', P(e.at), 10, 6, 0.02) } if (e.how === 'shattered') { g.chunk('ice', P(e.at), 50, 5, 0.06); this.snd(sfx.ice) } if (e.how === 'bled out') g.spray(P(e.at), { x: 0, y: 0.3, z: 0 }, 120, 2.4, 1)
     }
   }
@@ -196,7 +208,7 @@ export class View {
     if (this.mode === 'show' && this.stage) {
       const s = this.stage; s.t += dt; this.pose(s); s.g.rotation.y = -0.55 + s.t * 0.24; if (s.t < 0.3) s.g.position.y = (1 - s.t / 0.3) ** 2 * 1.5; else if (s.g.position.y) { s.g.position.y = 0; this.shake = 0.12; for (let i = 0; i < 14; i++) this.gore.puff({ x: (R() - 0.5) * 0.9, y: 0.05, z: (R() - 0.5) * 0.6 }, { c: '#6d706c', size: 0.3, grow: 0.9, life: 0.7, speed: 1.2 }) } s.g.updateMatrixWorld()
       // Starts close to the face, pulls back to show the whole kit.
-      const k = 1 - Math.max(0, 1 - Math.max(0, s.t - 0.7) / 0.9) ** 3, far = (1.75 + 2.4 * k) * (this.camera.aspect < 0.8 ? 1.12 : 1); this.camera.position.set(-0.25 + 0.3 * k, 1.75 - 0.35 * k, far); this.camera.lookAt(0, 1.5 - 0.55 * k, 0); this.camera.position.y += (R() - 0.5) * this.shake; this.from.copy(this.camera.position); this.look.set(0, 1.2, 0); return
+      const k = 1 - Math.max(0, 1 - Math.max(0, s.t - 0.7) / 0.9) ** 3, far = (1.75 + (this.stage.w.reach > 1.35 ? 3.05 : 2.75) * k) * (this.camera.aspect < 0.8 ? 1.12 : 1); this.camera.position.set(-0.25 + 0.15 * k, 1.75 - 0.3 * k, far); this.camera.lookAt(-0.1 * k, 1.5 - 0.37 * k, 0); this.camera.position.y += (R() - 0.5) * this.shake; this.from.copy(this.camera.position); this.look.set(0, 1.2, 0); return
     }
     if (f) {
       const alive = f.f.filter((g) => !g.dead), who = alive.length ? alive : f.f; at.set(0, 0, 0); let n = 0; for (const g of who) { if (g.gone[CHEST]) continue; at.add(a3.fromArray(this.b[g.i].now, CHEST * 7)); n++ } if (n) at.divideScalar(n); at.y = Math.max(0.5, at.y * 0.85)

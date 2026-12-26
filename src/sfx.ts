@@ -5,7 +5,11 @@ const KEY = 'dumb.sound'; let on = true; try { on = localStorage.getItem(KEY) !=
 let rate = 1
 export const setRate = (r: number) => { rate = 0.45 + 0.55 * Math.min(1, r) }
 export const soundOn = () => on
-export function setSound(v: boolean) { on = v; try { localStorage.setItem(KEY, v ? 'on' : 'off') } catch { /* private mode */ } if (ac) out.gain.value = v ? 0.55 : 0 }
+export function setSound(v: boolean) { on = v; try { localStorage.setItem(KEY, v ? 'on' : 'off') } catch { /* private mode */ } level() }
+let quiet = false; const level = () => { if (ac) out.gain.value = on && !quiet ? 0.55 : 0 }
+/** Silent while another window plays the sound. */
+export function hush(v: boolean) { if (v !== quiet) { quiet = v; level() } }
+export const running = () => ac?.state === 'running'
 export function wake() {
   if (!ac) {
     ac = new AudioContext(); const c = ac.createDynamicsCompressor(); out = ac.createGain(); out.gain.value = on ? 0.55 : 0; out.connect(c).connect(ac.destination)

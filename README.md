@@ -7,9 +7,10 @@ Type a weapon, shield, armor, pet, spell or all of them. An AI builds it in 3D a
 ![Dumb Weapons](public/card.png)
 
 - Make a room and send the link, share one device, or play alone against a house robot.
-- Before every round everyone votes for one of five twists (one leg, a vacuum with saw blades, falling anvils...). They pile up until the match ends.
+- Before every round everyone votes for one of five twists (one leg, a vacuum with saw blades, falling anvils...). A new one replaces it every round.
 - You only pick the gear. The robots fight on their own.
 - First to 3 rounds wins.
+- **TV screen:** press "Open the TV screen" in a room and drag that window to the TV, or open `/?tv` in any browser. It shows a code to scan and then the fights, nothing to press.
 
 Cartoon gore: heads, arms and legs come off.
 

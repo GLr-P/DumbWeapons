@@ -2,18 +2,18 @@
 import { clean, type Weapon } from '../shared/weapon.ts'
 import { PRESETS } from '../shared/presets.ts'
 import { PICKS, TWISTS, some } from '../shared/twists.ts'
-import { PICK_SECONDS, SEATS, TYPE_SECONDS, WINS, type Phase, type Seat, type State, type ToClient, type ToServer } from '../shared/net.ts'
+import { FIGHT_SECONDS, PICK_SECONDS, SEATS, TYPE_SECONDS, WINS, type Phase, type Seat, type State, type ToClient, type ToServer } from '../shared/net.ts'
 interface Full extends Seat { token: string; weapon: Weapon | null; busy: boolean; vote: number }
 const BOTS = ['Unit 4', 'Gary', 'Test Subject B', 'The Intern', 'Linda']
 const tidy = (s: unknown, n: number) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n)
 export class Game {
-  seats: (Full | null)[] = Array.from({ length: SEATS }, () => null); phase: Phase = 'lobby'; round = 0; winner = -1; seed = 0; plain = false; private until = 0; private done = new Map<string, number>(); private firstDone = 0; private used = new Set<number>(); made = 0; offer: string[] = []; twists: string[] = []
+  seats: (Full | null)[] = Array.from({ length: SEATS }, () => null); phase: Phase = 'lobby'; round = 0; winner = -1; seed = 0; plain = false; private until = 0; private done = new Map<string, number>(); private firstDone = 0; private used = new Set<number>(); made = 0; watchers = new Set<string>(); private alone = 0; offer: string[] = []; twists: string[] = []
   readonly code: string; private send: (token: string, m: ToClient) => void; private forge: (text: string) => Promise<unknown>; private now: () => number
   constructor(code: string, send: (token: string, m: ToClient) => void, forge: (text: string) => Promise<unknown>, now = () => Date.now()) { this.code = code; this.send = send; this.forge = forge; this.now = now }
   private tokens() { return [...new Set(this.seats.flatMap((s) => (s && !s.bot && s.here ? [s.token] : [])))] }
   private host() { return this.seats.findIndex((s) => s && !s.bot && s.here) }
   state(): State { return { code: this.code, phase: this.phase, round: this.round, host: this.host(), left: Math.max(0, this.until - this.now()), seed: this.seed, winner: this.winner, plain: this.plain, offer: this.phase === 'pick' ? this.offer : [], votes: this.seats.map((s) => s?.vote ?? -1), twists: this.twists, weapons: this.phase === 'fight' || this.phase === 'over' ? this.seats.map((s) => s?.weapon ?? null) : [], seats: this.seats.map((s) => s && { name: s.name, color: s.color, wins: s.wins, here: s.here, bot: s.bot, ready: s.ready }) } }
-  tell(only?: string) { const s = this.state(); for (const t of only ? [only] : this.tokens()) this.send(t, { t: 'state', s, me: this.seats.flatMap((x, i) => (x && !x.bot && x.token === t ? [i] : [])) }) }
+  tell(only?: string) { const s = this.state(); for (const t of only ? [only] : [...this.tokens(), ...this.watchers]) this.send(t, { t: 'state', s, me: this.seats.flatMap((x, i) => (x && !x.bot && x.token === t ? [i] : [])) }) }
   private sit(token: string, name: string, bot: boolean): string | null {
     const i = this.seats.indexOf(null); if (i < 0) return 'full'; if (!['lobby', 'over'].includes(this.phase) ) return 'busy'
     let n = tidy(name, 14) || 'Nobody'; for (let k = 2; this.seats.some((s) => s?.name.toLowerCase() === n.toLowerCase()); k++) n = `${n.replace(/ \d$/, '').slice(0, 12)} ${k}`
@@ -24,9 +24,12 @@ export class Game {
     if (mine.length) { for (const s of mine) s!.here = true; this.tell(); return null }
     const why = this.sit(token, name, false); if (!why) this.tell(); return why
   }
+  /** A big screen: sees everything, has no robot. */
+  watch(token: string): string | null { if (this.watchers.size >= 8) return 'full'; this.watchers.add(token); this.tell(token); return null }
   leave(token: string, forGood: boolean) {
+    if (this.watchers.delete(token)) return
     this.seats.forEach((s, i) => { if (s && !s.bot && s.token === token) { s.here = false; if (forGood || this.phase === 'lobby') this.seats[i] = null } }); this.done.delete(token)
-    if (!this.tokens().length) return
+    if (!this.tokens().length) return this.tell()
     if (this.phase !== 'lobby' && this.seats.filter(Boolean).length < 2) this.lobby()
     this.check(); this.tell()
   }
@@ -49,7 +52,7 @@ export class Game {
     this.phase = 'pick'; this.until = this.now() + PICK_SECONDS * 1000; this.check()
   }
   /** Counts the votes. A tie, or no votes at all, is settled by luck. */
-  private tally() { const n = this.offer.map((_, k) => this.seats.filter((s) => s && s.vote === k).length), top = Math.max(...n); this.twists.push(some(this.offer.filter((_, k) => n[k] === top), 1)[0]); this.type() }
+  private tally() { const n = this.offer.map((_, k) => this.seats.filter((s) => s && s.vote === k).length), top = Math.max(...n); this.twists = some(this.offer.filter((_, k) => n[k] === top), 1); this.type() }
   private type() {
     this.phase = 'type'; this.until = this.now() + TYPE_SECONDS * 1000
     for (const s of this.seats) if (s) { s.ready = s.bot; s.busy = false; s.weapon = s.bot ? this.preset() : null }
@@ -66,7 +69,7 @@ export class Game {
     const l = this.seats.filter((s): s is Full => !!s)
     if (this.phase === 'pick' && l.every((s) => s.bot || !s.here || s.vote >= 0) && l.some((s) => s.vote >= 0)) return this.tally()
     if (this.phase === 'type' && l.every((s) => s.ready || !s.here)) { for (const s of l) if (!s.ready) { s.ready = true; s.weapon = this.preset() } this.phase = 'forge'; this.until = this.now() + 45_000 }
-    if (this.phase === 'forge' && l.every((s) => s.weapon)) { this.phase = 'fight'; this.seed = Math.floor(Math.random() * 1e9); this.until = this.now() + 150_000 }
+    if (this.phase === 'forge' && l.every((s) => s.weapon)) { this.phase = 'fight'; this.seed = Math.floor(Math.random() * 1e9); this.until = this.now() + FIGHT_SECONDS * 1000 }
     if (this.phase === 'fight') this.settle()
   }
   /** Everyone works the fight out alone and gets the same answer. The host's counts, once all have seen the end or have had time to. */
@@ -76,6 +79,8 @@ export class Game {
     const w = this.done.get(this.seats[this.host()]?.token ?? '') ?? [...this.done.values()][0]; this.phase = 'over'; this.winner = w; if (this.seats[w]) this.seats[w]!.wins++; this.until = 0; this.tell()
   }
   tick() {
+    // Only a big screen is left: after a while the room is free for new players.
+    if (this.tokens().length || !this.seats.some(Boolean)) this.alone = 0; else if (!this.alone) this.alone = this.now(); else if (this.now() - this.alone > 90_000) { this.seats.fill(null); this.lobby(); this.tell(); return }
     if (this.phase === 'pick' && this.now() > this.until) { this.tally(); this.tell() }
     if (this.phase === 'type' && this.now() > this.until) { for (const s of this.seats) if (s && !s.ready) { s.ready = true; s.weapon = this.preset() } this.check(); this.tell() }
     if (this.phase === 'forge' && this.now() > this.until) { for (const s of this.seats) if (s && !s.weapon) { s.busy = false; s.weapon = this.preset() } this.check(); this.tell() }

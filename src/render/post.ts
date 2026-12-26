@@ -3,12 +3,18 @@ import * as THREE from 'three'
 
 const vert = 'varying vec2 u; void main() { u = position.xy * .5 + .5; gl_Position = vec4(position.xy, 0., 1.); }'
 const pass = (frag: string, uniforms: Record<string, THREE.IUniform>) => new THREE.ShaderMaterial({ vertexShader: vert, fragmentShader: 'varying vec2 u; uniform sampler2D t; uniform vec2 px;\n' + frag, uniforms: { t: { value: null }, px: { value: new THREE.Vector2() }, ...uniforms }, depthTest: false, depthWrite: false, toneMapped: false })
-const MIPS = 5
+const MIPS = 5, KEY = new URLSearchParams(location.search).has('tv') ? 'dumb.detail.tv' : 'dumb.detail'
 /** Levels of effort: sharpness, soft edges, glow. */
-const LEVELS = [{ dpr: 2, aa: 4, glow: true }, { dpr: 1.5, aa: 4, glow: true }, { dpr: 1.25, aa: 2, glow: true }, { dpr: 1, aa: 2, glow: true }, { dpr: 0.8, aa: 0, glow: false }]
+const LEVELS = [{ dpr: 2, aa: 4, glow: true, shine: 0.6 }, { dpr: 1.5, aa: 4, glow: true, shine: 0.5 }, { dpr: 1.25, aa: 2, glow: true, shine: 0.4 }, { dpr: 1, aa: 2, glow: true, shine: 0 }, { dpr: 0.8, aa: 0, glow: false, shine: 0 }]
 
 export class Post {
   level = 0
+  /** The least it saves, for a window that shares the graphics card with another one. */
+  least = 0
+  private get now() { return Math.max(this.level, this.least) }
+  /** How sharp the shine on the floor is, 0 is none. */
+  get shine() { return LEVELS[this.now].shine }
+  get wide() { return this.rt.width } get high() { return this.rt.height }
   private r: THREE.WebGLRenderer; private rt!: THREE.WebGLRenderTarget; private down: THREE.WebGLRenderTarget[] = []; private up: THREE.WebGLRenderTarget[] = []
   private cam = new THREE.Camera(); private scene = new THREE.Scene(); private quad: THREE.Mesh
   // First step keeps only what is brighter than white, and evens out single hot pixels.
@@ -35,10 +41,10 @@ void main() {
     this.r = r
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3))
     this.quad = new THREE.Mesh(g, this.first); this.quad.frustumCulled = false; this.scene.add(this.quad)
-    try { this.level = Math.max(0, Math.min(LEVELS.length - 1, +(localStorage.getItem('dumb.detail') ?? 0) || 0)) } catch { /* private mode */ }
+    try { this.level = Math.max(0, Math.min(LEVELS.length - 1, +(localStorage.getItem(KEY) ?? 0) || 0)) } catch { /* private mode */ }
   }
   size(w: number, h: number) {
-    const L = LEVELS[this.level], d = Math.min(L.dpr, devicePixelRatio || 1, Math.max(0.6, Math.sqrt(4.5e6 / (w * h)))), W = Math.max(1, Math.round(w * d)), H = Math.max(1, Math.round(h * d))
+    const L = LEVELS[this.now], d = Math.min(L.dpr, devicePixelRatio || 1, Math.max(0.6, Math.sqrt(4.5e6 / (w * h)))), W = Math.max(1, Math.round(w * d)), H = Math.max(1, Math.round(h * d))
     this.r.setPixelRatio(d); this.r.setSize(w, h, false)
     for (const x of [this.rt, ...this.down, ...this.up]) x?.dispose()
     this.rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples: L.aa })
@@ -53,27 +59,28 @@ void main() {
   prepare(s: THREE.Scene, c: THREE.Camera) { this.r.setRenderTarget(this.rt); this.r.compile(s, c); this.r.setRenderTarget(null) }
   render(s: THREE.Scene, c: THREE.Camera) {
     const r = this.r
+    // Shadows move every other frame.
+    r.shadowMap.autoUpdate = false; if ((this.tick = !this.tick)) r.shadowMap.needsUpdate = true
     r.setRenderTarget(this.rt); r.render(s, c)
-    const shadows = r.shadowMap.autoUpdate; r.shadowMap.autoUpdate = false
     if (this.down.length) {
       this.go(this.first, this.rt, this.down[0])
       for (let i = 1; i < MIPS; i++) this.go(this.half, this.down[i - 1], this.down[i])
       for (let i = MIPS - 2; i >= 0; i--) { this.grow.uniforms.b.value = this.down[i].texture; this.go(this.grow, i === MIPS - 2 ? this.down[MIPS - 1] : this.up[i + 1], this.up[i]) }
       this.last.uniforms.b.value = this.up[0].texture
     }
-    this.last.uniforms.glow.value = this.down.length ? 0.48 : 0; this.last.uniforms.time.value = (performance.now() / 40) % 97
-    this.go(this.last, this.rt, null); r.shadowMap.autoUpdate = shadows
+    this.last.uniforms.glow.value = this.down.length ? 0.6 : 0; this.last.uniforms.time.value = (performance.now() / 40) % 97
+    this.go(this.last, this.rt, null)
   }
   // ---- keep it smooth ----
-  private slow = 0; private n = 0
+  private tick = false; private slow = 0; private n = 0
   /** Call once a frame during fights. Returns true when it changed how sharp the picture is. */
   watch(dt: number) {
-    if (dt > 0.09) return false
+    if (dt > 0.09 || this.least) return false
     this.n++; if (dt > 1 / 48) this.slow++
     if (this.n < 90) return false
     const bad = this.slow > 40; this.n = this.slow = 0
     if (!bad || this.level >= LEVELS.length - 1) return false
-    this.level++; try { localStorage.setItem('dumb.detail', String(this.level)) } catch { /* private mode */ }
+    this.level++; try { localStorage.setItem(KEY, String(this.level)) } catch { /* private mode */ }
     return true
   }
 }

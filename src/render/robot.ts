@@ -1,6 +1,7 @@
 // The fighters: battle robots built around the physics pieces. Painted panels over a dark frame, pistons, a glowing core and a face on a screen.
 // Each player has their own model (head, chest, shoulders). When a piece comes off, torn metal and cables show at both ends.
 import * as THREE from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { BODY, PARENT, HEAD, CHEST } from '../../shared/sim.ts'
 import type { Armor } from '../../shared/weapon.ts'
@@ -125,13 +126,16 @@ function stencil(v: number) {
   if (mark[v]) return mark[v]
   const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d')!; x.fillStyle = '#f4f1e6'; x.font = "900 92px 'Dela Gothic One', sans-serif"; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(`${v + 1}`, 64, 68); x.globalCompositeOperation = 'destination-out'; x.fillRect(0, 58, 128, 6); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return (mark[v] = t)
 }
+/** Frame, steel and dark parts are one mesh with colors in it, so a robot costs less to draw. */
+const METAL: Partial<Record<Kind, string>> = { frame: '#23262b', steel: '#b4bcc2', dark: '#15171a' }
+const tint = (q: THREE.BufferGeometry, color: string) => { const g = q.index ? q.toNonIndexed() : q; for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k); const c = new THREE.Color(color), n = g.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); return g }
 const cache = new Map<string, [Kind, THREE.BufferGeometry][]>()
-const bits = (key: string, f: () => Bits) => { let l = cache.get(key); if (!l) { l = (Object.entries(f()) as [Kind, THREE.BufferGeometry[]][]).filter(([, g]) => g.length).map(([k, g]) => [k, join(g)]); cache.set(key, l) } return l }
+const bits = (key: string, f: () => Bits) => { let l = cache.get(key); if (!l) { const l0 = (Object.entries(f()) as [Kind, THREE.BufferGeometry[]][]).filter(([, g]) => g.length); const metal = l0.filter(([k]) => METAL[k]).flatMap(([k, g]) => g.map((q) => tint(q, METAL[k]!))); l = l0.filter(([k]) => !METAL[k]).map(([k, g]) => [k, join(g)]); if (metal.length) l.push(['frame', mergeGeometries(metal)!]); cache.set(key, l) } return l }
 export class Robot {
   parts: THREE.Group[] = []; mats: Stuff[][] = []; stumps: [THREE.Group, THREE.Group][] = []; plates = new Map<number, THREE.Group>(); core: THREE.Color
   private glows: Stuff[] = []; private face: THREE.ShaderMaterial; private extra: { dispose(): void }[] = []
   constructor(color: string, v: number, glow: string, armor: Armor | null) {
-    v %= 4; this.core = new THREE.Color(glow); const mk = (k: Kind) => { const m = stuff(k === 'paint' ? color : k === 'frame' ? '#23262b' : k === 'steel' ? '#b4bcc2' : k === 'dark' ? '#15171a' : glow, k === 'paint' ? 'paint' : k === 'glow' ? 'glow' : k === 'dark' ? 'rubber' : 'metal'); if (k === 'glow') this.glows.push(m); if (k === 'frame') m.roughness = 0.45; return m }
+    v %= 4; this.core = new THREE.Color(glow); const mk = (k: Kind) => { const m = stuff(k === 'paint' ? color : k === 'glow' ? glow : '#ffffff', k === 'paint' ? 'paint' : k === 'glow' ? 'glow' : 'metal', k === 'frame'); if (k === 'glow') this.glows.push(m); if (k === 'frame') m.roughness = 0.4; return m }
     const make: [string, () => Bits][] = [['p', pelvis], ['c' + v, () => chest(v)], ['h' + v, () => HEADS[v]().b], ['ur' + v, () => upperArm(v, -1)], ['fr' + v, () => foreArm(v, -1)], ['ul' + v, () => upperArm(v, 1)], ['fl' + v, () => foreArm(v, 1)], ['tr' + v, () => thigh(v, -1)], ['sr' + v, () => shin(v, -1)], ['tl' + v, () => thigh(v, 1)], ['sl' + v, () => shin(v, 1)]]
     make.forEach(([key, f]) => { const g = new THREE.Group(), ms: Stuff[] = []; for (const [k, q] of bits(key, f)) { const m = mk(k), o = new THREE.Mesh(q, m); o.castShadow = k !== 'glow'; o.receiveShadow = true; g.add(o); ms.push(m) } this.parts.push(g); this.mats.push(ms) })
     this.face = face(v, this.core); const sg = HEADS[v]().screen, sm = new THREE.Mesh(sg, this.face); this.parts[HEAD].add(sm); this.extra.push(sg, this.face)

@@ -1,18 +1,18 @@
 // Cloudflare side: the pages, one Durable Object per room, and one that keeps the line to the owner's PC, whose graphics card answers faster than the cloud.
 import { DurableObject } from 'cloudflare:workers'
 import { Game } from './game.ts'
-import { forge, read, ask, type Ai } from './ai.ts'
+import { forge, read, ask, usable, type Ai } from './ai.ts'
 import type { ToClient, ToServer } from '../shared/net.ts'
 type Space = { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Request): Promise<Response> } }
 interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string }
 const IDLE = 30 * 60_000
 export class Room extends DurableObject<Env> {
-  game: Game | null = null; sockets = new Map<string, WebSocket>(); touched = 0; timer: ReturnType<typeof setInterval> | null = null
+  game: Game | null = null; sockets = new Map<string, WebSocket>(); touched = 0; made = 0; timer: ReturnType<typeof setInterval> | null = null
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a websocket', { status: 426 })
     const code = new URL(req.url).pathname.slice(4), [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept()
     const env = this.env as Env
-    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text)))
+    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text, this.made++ < 24)))
     this.touched = Date.now(); this.timer ??= setInterval(() => this.tick(), 1000); let me = '', n = 0, since = Date.now()
     ws.addEventListener('message', (e) => {
       if (typeof e.data !== 'string' || e.data.length > 1000) return
@@ -22,7 +22,7 @@ export class Room extends DurableObject<Env> {
       this.touched = Date.now(); const g = this.game; if (!g) return
       if (m.t === 'join') {
         if (me || typeof m.token !== 'string' || m.token.length < 8 || m.token.length > 60) return
-        const old = this.sockets.get(m.token); this.sockets.set(m.token, ws); const why = g.join(m.token, m.name)
+        const old = this.sockets.get(m.token); this.sockets.set(m.token, ws); const why = m.watch === true ? g.watch(m.token) : g.join(m.token, m.name)
         if (why) { this.sockets.delete(m.token); this.raw(ws, { t: 'no', why }); ws.close(4000, why); return }
         me = m.token; if (old && old !== ws) { this.raw(old, { t: 'no', why: 'elsewhere' }); try { old.close(4002, 'elsewhere') } catch { /* gone */ } } return
       }
@@ -42,15 +42,15 @@ export class Room extends DurableObject<Env> {
   }
 }
 /** The owner's PC gets a head start. If it isn't done after 8 seconds the cloud starts too, and the first good answer wins. */
-async function build(env: Env, text: string): Promise<unknown> {
+async function build(env: Env, text: string, best: boolean): Promise<unknown> {
   const pc = local(env, text), first = await Promise.race([pc, new Promise<undefined>((r) => setTimeout(r, 8000))]); if (first) return first
-  if (first === null) return forge(env.AI, text)
-  return Promise.any([forge(env.AI, text), pc.then((o) => o ?? Promise.reject(new Error('off')))])
+  if (first === null) return forge(env.AI, text, best)
+  return Promise.any([forge(env.AI, text, best), pc.then((o) => o ?? Promise.reject(new Error('off')))])
 }
 async function local(env: Env, text: string): Promise<unknown> {
   try {
     const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify(ask(text).messages) }))
-    if (r.ok) { const o = read({ response: await r.text() }) as { parts?: unknown[] }; if (Array.isArray(o.parts) && o.parts.length > 1) return o }
+    if (r.ok) { const o = read({ response: await r.text() }); if (usable(o)) return o }
   } catch (e) { console.warn('helper', String(e)) }
   return null
 }

@@ -34,21 +34,37 @@ const FORMS: Record<Exclude<Shape, 'eyes' | 'box' | 'capsule'>, () => THREE.Buff
   wing: () => { const s = new THREE.Shape(); s.moveTo(-0.5, 0.1); s.quadraticCurveTo(-0.2, 0.55, 0.5, 0.48); s.quadraticCurveTo(0.42, 0.3, 0.28, 0.2); s.quadraticCurveTo(0.34, 0.08, 0.12, -0.02); s.quadraticCurveTo(0.16, -0.16, -0.06, -0.24); s.quadraticCurveTo(-0.1, -0.42, -0.42, -0.5); s.closePath(); return new THREE.ExtrudeGeometry(s, { depth: 0.6, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.2, bevelSegments: 2, curveSegments: 8 }) },
 }
 const forms = new Map<string, THREE.BufferGeometry>()
+/** Small balls and rods get by with fewer corners. */
+const SMALL: Partial<Record<Shape, () => THREE.BufferGeometry>> = { ball: () => new THREE.SphereGeometry(0.5, 12, 9), cyl: () => new THREE.CylinderGeometry(0.5, 0.5, 1, 12), cone: () => new THREE.ConeGeometry(0.5, 1, 12), ring: () => new THREE.TorusGeometry(0.42, 0.08, 8, 20) }
 function form(s: Shape, size: THREE.Vector3): THREE.BufferGeometry {
+  const big = Math.max(size.x, size.y, size.z)
   // Boxes and capsules keep round edges at any size, so they are made to measure.
-  if (s === 'box') return new RoundedBoxGeometry(size.x, size.y, size.z, 3, Math.min(size.x, size.y, size.z) * 0.18)
-  if (s === 'capsule') { const r = Math.min((size.x + size.z) / 4, size.y / 2); return new THREE.CapsuleGeometry(r, Math.max(0.001, size.y - 2 * r), 10, 24).scale(size.x / 2 / r, 1, size.z / 2 / r) }
-  let g = forms.get(s)
-  if (!g) { g = FORMS[s as keyof typeof FORMS](); g.computeBoundingBox(); const b = g.boundingBox!, c = b.getCenter(new THREE.Vector3()), d = b.getSize(new THREE.Vector3()); g.translate(-c.x, -c.y, -c.z).scale(1 / d.x, 1 / d.y, 1 / d.z); forms.set(s, g) }
+  if (s === 'box') return new RoundedBoxGeometry(size.x, size.y, size.z, big < 0.12 ? 1 : 3, Math.min(size.x, size.y, size.z) * 0.18)
+  if (s === 'capsule') { const r = Math.min((size.x + size.z) / 4, size.y / 2), n = big < 0.2 ? 5 : 10; return new THREE.CapsuleGeometry(r, Math.max(0.001, size.y - 2 * r), n, n * 2 + 4).scale(size.x / 2 / r, 1, size.z / 2 / r) }
+  const low = big < 0.14 && SMALL[s], key = low ? s + '-' : s; let g = forms.get(key)
+  if (!g) { g = low ? low() : FORMS[s as keyof typeof FORMS](); g.computeBoundingBox(); const b = g.boundingBox!, c = b.getCenter(new THREE.Vector3()), d = b.getSize(new THREE.Vector3()); g.translate(-c.x, -c.y, -c.z).scale(1 / d.x, 1 / d.y, 1 / d.z); forms.set(key, g) }
   return g.clone().scale(size.x, size.y, size.z)
 }
-export function partMesh(p: Pick<Part, 's' | 'size' | 'at' | 'q' | 'c' | 'm'>, into: THREE.Group, mats: Stuff[]) {
-  const place = new THREE.Matrix4().compose(new THREE.Vector3(...p.at), new THREE.Quaternion(...p.q), new THREE.Vector3(1, 1, 1)), size = new THREE.Vector3(...p.size)
-  const add = (g: THREE.BufferGeometry, c: string, m: Part['m']) => { g.applyMatrix4(place); const k = stuff(c, m), o = new THREE.Mesh(g, k); o.castShadow = o.receiveShadow = true; if (p.s === 'blade') k.flatShading = true; into.add(o); mats.push(k) }
-  if (p.s === 'eyes') { const r = Math.min(size.x / 4, Math.max(size.y, size.z) / 2); for (const s of [-1, 1]) { add(new THREE.SphereGeometry(r, 18, 14).translate((s * size.x) / 4, 0, 0), '#fbfaf4', 'plastic'); add(new THREE.SphereGeometry(r * 0.48, 12, 10).scale(1, 1, 0.5).translate((s * size.x) / 4 - s * r * 0.15, -r * 0.1, r * 0.88), '#0b0b0c', 'plastic') } } else add(form(p.s, size), p.c, p.m)
+/** One part as loose pieces, each with its color and material. */
+function pieces(p: Part): [THREE.BufferGeometry, string, Part['m']][] {
+  const size = new THREE.Vector3(...p.size); if (p.s !== 'eyes') return [[form(p.s, size), p.c, p.m]]
+  const r = Math.min(size.x / 4, Math.max(size.y, size.z) / 2)
+  return [-1, 1].flatMap((s): [THREE.BufferGeometry, string, Part['m']][] => [[new THREE.SphereGeometry(r, 18, 14).translate((s * size.x) / 4, 0, 0), '#fbfaf4', 'plastic'], [new THREE.SphereGeometry(r * 0.48, 12, 10).scale(1, 1, 0.5).translate((s * size.x) / 4 - s * r * 0.15, -r * 0.1, r * 0.88), '#0b0b0c', 'plastic']])
 }
+/** Anything made of parts, as one mesh per material, so a detailed weapon costs as little to draw as a plain one. With flap, wings stay loose. */
 export class Arm {
-  group = new THREE.Group(); mats: Stuff[] = []
-  constructor(parts: Part[]) { for (const p of parts) partMesh(p, this.group, this.mats) }
+  group = new THREE.Group(); mats: Stuff[] = []; wings: { o: THREE.Mesh; s: number }[] = []
+  constructor(parts: Part[], flap = false) {
+    const heap = new Map<string, THREE.BufferGeometry[]>(), at = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1), col = new THREE.Color()
+    parts.forEach((p, i) => {
+      at.compose(new THREE.Vector3(...p.at), new THREE.Quaternion(...p.q), one); const loose = flap && p.s === 'wing'
+      for (const [g, c, m] of pieces(p)) {
+        const f = g.index ? g.toNonIndexed() : g; for (const k of Object.keys(f.attributes)) if (k !== 'position' && k !== 'normal') f.deleteAttribute(k)
+        f.applyMatrix4(at); if (p.s === 'blade') f.computeVertexNormals(); col.set(c); const n = f.attributes.position.count, a = new Float32Array(n * 3); for (let j = 0; j < n; j++) a.set([col.r, col.g, col.b], j * 3); f.setAttribute('color', new THREE.BufferAttribute(a, 3))
+        const key = loose ? `${m} ${i} ${p.at[0] < 0 ? -1 : 1}` : m; heap.set(key, [...(heap.get(key) ?? []), f])
+      }
+    })
+    for (const [k, l] of heap) { const [m, i, s] = k.split(' '), mat = stuff('#ffffff', m as Part['m'], true), o = new THREE.Mesh(mergeGeometries(l)!, mat); o.castShadow = o.receiveShadow = true; this.group.add(o); this.mats.push(mat); if (i) this.wings.push({ o, s: +s }) }
+  }
   dispose() { this.group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose() }); for (const m of this.mats) m.dispose() }
 }

@@ -17,6 +17,7 @@
     "@fontsource-variable/archivo": "^6.0.0",
     "@fontsource/dela-gothic-one": "^6.0.0",
     "preact": "^11.3.0",
+    "qrcode-generator": "^2.0.4",
     "three": "^0.188.0"
   },
   "devDependencies": {

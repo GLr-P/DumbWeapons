@@ -1,0 +1,7 @@
+// How heavy a fight is to draw: node scripts/speed.mjs [phone]. Draw calls, triangles and time per frame for each detail level. Needs: npx vite preview --port 4199.
+import { chromium } from 'playwright-core'
+const phone = process.argv[2] === 'phone', b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] }), p = await b.newPage({ viewport: phone ? { width: 390, height: 780 } : { width: 1600, height: 900 }, deviceScaleFactor: phone ? 3 : 1 })
+p.on('pageerror', (e) => console.log('ERR', e.message)); await p.goto('http://localhost:4199/?lab'); await p.waitForFunction(() => window.view, null, { timeout: 20000 })
+console.log(await p.evaluate(() => { window.hold = true; const v = window.view, r = v.r, gl = r.getContext(), px = new Uint8Array(4), out = []; v.quiet = true; v.start([0, 3, 13, 15].map((i) => window.clean(window.PRESETS[i], 'x')), [0, 1, 2, 3], 7, []); while (v.fight.t < 5) v.frame(1 / 60)
+  for (let l = 0; l < 5; l++) { v.post.level = l; v.size(); const t = []; r.info.autoReset = false; let calls = 0, tris = 0; for (let i = 0; i < 40; i++) { r.info.reset(); const a = performance.now(); v.frame(1 / 60); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); t.push(performance.now() - a); calls = r.info.render.calls; tris = r.info.render.triangles } t.sort((a, b) => a - b); out.push(`level ${l}: ${t[20].toFixed(1)} ms, slowest ${t[39].toFixed(1)} ms, ${calls} draws, ${(tris / 1000).toFixed(0)}k triangles`) }
+  return out.join('\n') })); await b.close()

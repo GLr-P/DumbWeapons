@@ -9,9 +9,10 @@ const WOUNDS = 7
 export interface Stuff extends THREE.MeshStandardMaterial { u: { wounds: { value: THREE.Vector4[] }; gore: { value: number }; char: { value: number }; frost: { value: number }; flash: { value: number } }; next: number }
 const KIND: Record<Mat | 'paint', number> = { metal: 0, wood: 1, plastic: 2, rubber: 3, glass: 4, stone: 5, flesh: 6, glow: 7, fur: 8, gold: 9, paint: 10 }
 const LOOK: Record<Mat | 'paint', [number, number]> = { metal: [0.92, 0.3], wood: [0, 0.62], plastic: [0, 0.28], rubber: [0, 0.75], glass: [0.1, 0.04], stone: [0, 0.9], flesh: [0, 0.38], glow: [0, 0.5], fur: [0, 0.95], gold: [1, 0.2], paint: [0.35, 0.24] }
-export function stuff(color: string, mat: Mat | 'paint'): Stuff {
-  const m = new THREE.MeshStandardMaterial({ color, metalness: LOOK[mat][0], roughness: LOOK[mat][1] }) as Stuff
-  if (mat === 'glow') { m.emissive.set(color); m.emissiveIntensity = 2.6 }
+/** With mixed, every corner brings its own color. */
+export function stuff(color: string, mat: Mat | 'paint', mixed = false): Stuff {
+  const m = new THREE.MeshStandardMaterial({ color, metalness: LOOK[mat][0], roughness: LOOK[mat][1], vertexColors: mixed }) as Stuff
+  if (mat === 'glow') { m.emissive.set(color); m.emissiveIntensity = 2.6; if (mixed) m.emissive.set('#ffffff') }
   if (mat === 'glass') { m.transparent = true; m.opacity = 0.72 }
   m.next = 0
   m.u = { wounds: { value: Array.from({ length: WOUNDS }, () => new THREE.Vector4(0, 0, 0, 0)) }, gore: { value: 0 }, char: { value: 0 }, frost: { value: 0 }, flash: { value: 0 } }
@@ -37,7 +38,7 @@ export function stuff(color: string, mat: Mat | 'paint'): Stuff {
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.30, .004, .008) * (.55 + .8 * na), bl); bl *= 1. - hole; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.025, .024, .026), hole); wet = bl; diffuseColor.a = max(diffuseColor.a, bl);`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness + rough2, .13, wet);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = metalness * (1. - wet);')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= 1. - wet * .75; totalEmissiveRadiance += vec3(1., .85, .8) * flash; totalEmissiveRadiance += vec3(1., .22, .02) * smoothstep(.55, .9, n3(vP * 22.)) * char * 1.2;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n#ifdef USE_COLOR\ntotalEmissiveRadiance *= vColor.rgb;\n#endif\ntotalEmissiveRadiance *= 1. - wet * .75; totalEmissiveRadiance += vec3(1., .85, .8) * flash; totalEmissiveRadiance += vec3(1., .22, .02) * smoothstep(.55, .9, n3(vP * 22.)) * char * 1.2;')
   }
   m.customProgramCacheKey = () => 'stuff'
   return m

@@ -1,9 +1,9 @@
 import type { Weapon } from './weapon.ts'
-export const WINS = 3, SEATS = 4, TYPE_SECONDS = 75, PICK_SECONDS = 25
+export const WINS = 3, SEATS = 4, FIGHT_SECONDS = 150, TYPE_SECONDS = 75, PICK_SECONDS = 25
 export interface Seat { name: string; color: number; wins: number; here: boolean; bot: boolean; ready: boolean }
 export type Phase = 'lobby' | 'pick' | 'type' | 'forge' | 'fight' | 'over'
 export interface State { code: string; phase: Phase; round: number; seats: (Seat | null)[]; host: number; left: number; seed: number; weapons: (Weapon | null)[]; winner: number; plain: boolean
   /** Twists to choose from, who chose which (-1: not yet), and all that count now, newest last. */
   offer: string[]; votes: number[]; twists: string[] }
-export type ToServer = { t: 'join'; token: string; name: string } | { t: 'add'; name: string } | { t: 'bot' } | { t: 'kick'; i: number } | { t: 'start' } | { t: 'weapon'; i: number; text: string } | { t: 'done'; round: number; winner: number } | { t: 'vote'; i: number; k: number } | { t: 'next' } | { t: 'leave' } | { t: 'ping' }
+export type ToServer = { t: 'join'; token: string; name: string; watch?: boolean } | { t: 'add'; name: string } | { t: 'bot' } | { t: 'kick'; i: number } | { t: 'start' } | { t: 'weapon'; i: number; text: string } | { t: 'done'; round: number; winner: number } | { t: 'vote'; i: number; k: number } | { t: 'next' } | { t: 'leave' } | { t: 'ping' }
 export type ToClient = { t: 'state'; s: State; me: number[] } | { t: 'no'; why: string } | { t: 'pong' }

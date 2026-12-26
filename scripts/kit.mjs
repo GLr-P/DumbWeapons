@@ -1,0 +1,5 @@
+// Pictures of everything in the parts box: node scripts/kit.mjs [ANIMALS THINGS BASES SHIELDS HATS BACKS]   Needs vite preview on 4199. Into shots/kit-*.png.
+import { chromium } from 'playwright-core'
+const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] })
+const jobs = (process.argv.slice(2).length ? process.argv.slice(2) : ['ANIMALS', 'THINGS', 'BASES', 'SHIELDS', 'HATS', 'BACKS']).flatMap((k) => (k === 'THINGS' ? [[k, 0], [k, 48], [k, 96]] : k === 'ANIMALS' ? [[k, 0]] : [[k, 0]]))
+await Promise.all(jobs.map(async ([k, from]) => { const p = await b.newPage({ viewport: { width: 1520, height: 1330 } }); p.on('pageerror', (e) => console.log(k, e.message)); await p.goto('http://localhost:4199/?lab'); await p.waitForFunction(() => window.sheet); const [w, h] = await p.evaluate(([k, f]) => { window.hold = true; return window.sheet(k, f, 50) }, [k, from]); await p.waitForTimeout(300); await p.screenshot({ path: `shots/kit-${k}${from}.png`, clip: { x: 0, y: 0, width: w, height: h } }) })); await b.close()
