@@ -3,6 +3,7 @@ import { Fight, ready } from '../shared/sim.ts'
 import { PRESETS } from '../shared/presets.ts'
 import { clean } from '../shared/weapon.ts'
 import { Game } from '../server/game.ts'
+import { TWISTS } from '../shared/twists.ts'
 import type { State, ToClient } from '../shared/net.ts'
 beforeAll(ready)
 const W = PRESETS.map((p) => clean(p, p.name))
@@ -15,17 +16,31 @@ test('anything the AI says becomes a usable weapon', () => {
     const f = new Fight([w, W[0]], 1); for (let i = 0; i < 240; i++) f.step(); expect(Number.isFinite(f.pos(f.f[0], 0)[1])).toBe(true); f.free()
   }
 })
+test('a full loadout works even when the AI is sloppy', () => {
+  const w = clean({ name: 'Deli', style: 'shoot', parts: [['sphere', [0.2, 0.2, 0.2], [0, 0.5, 0], '#8b4513', 'flesh'], ['cylinder', [0.1, 0.6, 0.1], [0, 0.2, 0], [0, 0, 0], 'golden brown', 'wood']], off: { kind: 'shield', parts: [['cyl', [0.6, 0.05, 0.6], [0, 0, 0], [0, 0, 0], '#f4a460', 'bread']] }, armor: { color: 'golden brown', trim: 'honey', pieces: ['chest', 'helmet'] }, pet: { move: 'hop', parts: [['ball', [0.4, 0.4, 0.4], [0, 0, 0], '#ffffff', 'fur']] }, spell: { kind: 'rain', color: 'brown', item: { shape: 'box' } } }, 'x')
+  expect(w.parts[0].s).toBe('ball'); expect(w.parts[0].c).toBe('#8b4513'); expect(w.armor!.c).toBe('#7a4a26'); expect(w.armor!.pieces).toEqual(['chest', 'head']); const d = w.off!.parts[0]; expect(d.size[0]).toBeGreaterThan(0.55); expect(Math.abs(d.q[0])).toBeCloseTo(0.707, 2)
+  const seen = new Set<string>(), f = new Fight([w, W[0]], 4); while (!f.over && f.t < 60) { f.step(); for (const e of f.ev) seen.add(e.k === 'spell' ? 'spell ' + e.kind : e.k); f.ev.length = 0 } f.free(); for (const k of ['spell rain', 'bite', 'shot', 'die']) expect([...seen]).toContain(k)
+})
+test('every style, spell, pet and item survives a fight', () => {
+  const p = PRESETS[0].parts; for (const [n, kind] of ['bolt', 'rain', 'nova', 'strike', 'pull', 'heal'].entries()) for (const [m, effect] of ['none', 'explode', 'drain'].entries()) { const w = clean({ parts: p, style: ['swing', 'smash', 'stab', 'spin', 'shoot', 'beam'][(n + m) % 6], effect, spell: { kind, effect }, pet: { move: ['walk', 'hop', 'fly'][m], effect, parts: p }, off: { kind: m ? 'weapon' : 'shield', effect, parts: p }, armor: { pieces: ['head', 'chest', 'arms', 'legs', 'shoulders'] } }, 'x'), f = new Fight([w, w, W[n]], n * 7 + m); for (let i = 0; i < 1500 && !f.over; i++) { f.step(); f.ev.length = 0 } for (const g of f.f) for (let b = 0; b < 3; b++) if (!g.gone[b]) expect(Math.abs(f.pos(g, b)[1])).toBeLessThan(9); f.free() }
+}, 60_000)
 const room = (forge: (t: string) => Promise<unknown>) => { let now = 0; const last: Record<string, State> = {}, no: string[] = [], g = new Game('ABCD', (t, m: ToClient) => { if (m.t === 'state') last[t] = m.s; if (m.t === 'no') no.push(m.why) }, forge, () => now); return { g, last, no, pass: (ms: number) => { now += ms; g.tick() } } }
 const tick = () => new Promise((r) => setTimeout(r, 0))
+/** Everyone takes the first card. */
+const vote = (g: Game) => { expect(g.phase).toBe('pick'); g.seats.forEach((s, i) => { if (s && !s.bot && s.here) g.handle(s.token, { t: 'vote', i, k: 0 }) }) }
 test('a match runs to three wins', async () => {
   const { g, last } = room(async () => PRESETS[0]); g.join('aaaaaaaa', 'Alex'); g.join('bbbbbbbb', 'Dad'); g.handle('bbbbbbbb', { t: 'start' }); expect(g.phase).toBe('lobby'); g.handle('aaaaaaaa', { t: 'start' })
-  for (let r = 1; r <= 3; r++) { expect(g.phase).toBe('type'); g.handle('aaaaaaaa', { t: 'weapon', i: 1, text: 'not mine' }); expect(g.seats[1]!.ready).toBe(false); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'fish' }); g.handle('bbbbbbbb', { t: 'weapon', i: 1, text: 'cat' }); await tick(); expect(last.bbbbbbbb.phase).toBe('fight'); expect(last.bbbbbbbb.weapons.filter(Boolean).length).toBe(2); g.handle('aaaaaaaa', { t: 'done', round: r, winner: 0 }); expect(g.phase).toBe('fight'); g.handle('bbbbbbbb', { t: 'done', round: r, winner: 0 }); expect(g.phase).toBe('over'); if (r < 3) g.handle('bbbbbbbb', { t: 'next' }) }
-  expect(g.champion()).toBe(true); g.handle('bbbbbbbb', { t: 'next' }); expect(g.phase).toBe('over'); g.handle('aaaaaaaa', { t: 'start' }); expect(g.phase).toBe('type'); expect(g.seats[0]!.wins).toBe(0)
+  for (let r = 1; r <= 3; r++) { const card = g.offer[0]; expect(new Set(g.offer).size).toBe(5); g.handle('aaaaaaaa', { t: 'vote', i: 1, k: 2 }); expect(g.seats[1]!.vote).toBe(-1); vote(g); expect(g.twists.length).toBe(r); expect(g.twists[r - 1]).toBe(card); expect(g.phase).toBe('type'); g.handle('aaaaaaaa', { t: 'weapon', i: 1, text: 'not mine' }); expect(g.seats[1]!.ready).toBe(false); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'fish' }); g.handle('bbbbbbbb', { t: 'weapon', i: 1, text: 'cat' }); await tick(); expect(last.bbbbbbbb.phase).toBe('fight'); expect(last.bbbbbbbb.weapons.filter(Boolean).length).toBe(2); g.handle('aaaaaaaa', { t: 'done', round: r, winner: 0 }); expect(g.phase).toBe('fight'); g.handle('bbbbbbbb', { t: 'done', round: r, winner: 0 }); expect(g.phase).toBe('over'); if (r < 3) g.handle('bbbbbbbb', { t: 'next' }) }
+  expect(g.champion()).toBe(true); g.handle('bbbbbbbb', { t: 'next' }); expect(g.phase).toBe('over'); g.handle('aaaaaaaa', { t: 'start' }); expect(g.phase).toBe('pick'); expect(g.twists).toEqual([]); expect(g.seats[0]!.wins).toBe(0)
 })
 test('no AI, slow typers and people who leave never block a round', async () => {
-  const { g, pass } = room(async () => { throw new Error('neurons') }); g.join('aaaaaaaa', 'Alex'); g.join('bbbbbbbb', 'Dad'); g.handle('aaaaaaaa', { t: 'start' }); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'soup' }); await tick(); expect(g.phase).toBe('type'); pass(80_000); expect(g.phase).toBe('fight'); expect(g.seats[0]!.weapon!.name).toBe('soup')
+  const { g, pass } = room(async () => { throw new Error('neurons') }); g.join('aaaaaaaa', 'Alex'); g.join('bbbbbbbb', 'Dad'); g.handle('aaaaaaaa', { t: 'start' }); expect(g.phase).toBe('pick'); pass(26_000); expect(g.twists.length).toBe(1); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'soup' }); await tick(); expect(g.phase).toBe('type'); pass(80_000); expect(g.phase).toBe('fight'); expect(g.seats[0]!.weapon!.name).toBe('soup')
   g.leave('bbbbbbbb', false); g.handle('aaaaaaaa', { t: 'done', round: 1, winner: 1 }); expect(g.phase).toBe('over'); g.join('bbbbbbbb', 'Dad'); expect(g.seats[1]!.wins).toBe(1); g.leave('bbbbbbbb', true); expect(g.phase).toBe('lobby')
 })
 test('two people on one device, a house dummy, and a full room', () => {
-  const { g, last } = room(async () => PRESETS[0]); g.join('aaaaaaaa', 'Alex'); g.handle('aaaaaaaa', { t: 'add', name: 'Alex' }); g.handle('aaaaaaaa', { t: 'bot' }); g.handle('aaaaaaaa', { t: 'bot' }); expect(g.seats.map((s) => s!.name)).toEqual(['Alex', 'Alex 2', 'Unit 4', 'Gary']); expect(g.join('cccccccc', 'Late')).toBe('full'); g.handle('aaaaaaaa', { t: 'kick', i: 2 }); expect(g.seats[2]).toBe(null); g.handle('aaaaaaaa', { t: 'start' }); expect(g.phase).toBe('type'); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'a' }); expect(last.aaaaaaaa.phase).toBe('type')
+  const { g, last } = room(async () => PRESETS[0]); g.join('aaaaaaaa', 'Alex'); g.handle('aaaaaaaa', { t: 'add', name: 'Alex' }); g.handle('aaaaaaaa', { t: 'bot' }); g.handle('aaaaaaaa', { t: 'bot' }); expect(g.seats.map((s) => s!.name)).toEqual(['Alex', 'Alex 2', 'Unit 4', 'Gary']); expect(g.join('cccccccc', 'Late')).toBe('full'); g.handle('aaaaaaaa', { t: 'kick', i: 2 }); expect(g.seats[2]).toBe(null); g.handle('aaaaaaaa', { t: 'start' }); vote(g); expect(g.phase).toBe('type'); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'a' }); expect(last.aaaaaaaa.phase).toBe('type')
 })
+test('every twist works, alone and all at once, and stays the same on every screen', () => {
+  const go = (tw: string[], seed: number) => { const f = new Fight([W[0], W[10], W[4]], seed, tw); while (!f.over && f.t < 70) { f.step(); f.ev.length = 0 } for (const g of f.f) for (let p = 0; p < 3; p++) if (!g.gone[p]) expect(Math.abs(f.pos(g, p)[1])).toBeLessThan(14); const r = [f.winner, f.t, f.pos(f.f[f.winner], 0)[0]]; expect(f.over).toBe(true); f.free(); return r }
+  TWISTS.forEach((t, i) => go([t.id], i + 1)); const all = TWISTS.map((t) => t.id); expect(go(all, 5)).toEqual(go(all, 5)); expect(go(['roomba', 'anvils'], 8)).toEqual(go(['roomba', 'anvils'], 8))
+}, 90_000)

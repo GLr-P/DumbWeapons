@@ -7,9 +7,9 @@ float n3(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f); r
 `
 const WOUNDS = 7
 export interface Stuff extends THREE.MeshStandardMaterial { u: { wounds: { value: THREE.Vector4[] }; gore: { value: number }; char: { value: number }; frost: { value: number }; flash: { value: number } }; next: number }
-const KIND: Record<Mat | 'skin', number> = { metal: 0, wood: 1, plastic: 2, rubber: 3, glass: 4, stone: 5, flesh: 6, glow: 7, fur: 8, gold: 9, skin: 10 }
-const LOOK: Record<Mat | 'skin', [number, number]> = { metal: [0.92, 0.3], wood: [0, 0.62], plastic: [0, 0.28], rubber: [0, 0.75], glass: [0.1, 0.04], stone: [0, 0.9], flesh: [0, 0.38], glow: [0, 0.5], fur: [0, 0.95], gold: [1, 0.2], skin: [0, 0.42] }
-export function stuff(color: string, mat: Mat | 'skin'): Stuff {
+const KIND: Record<Mat | 'paint', number> = { metal: 0, wood: 1, plastic: 2, rubber: 3, glass: 4, stone: 5, flesh: 6, glow: 7, fur: 8, gold: 9, paint: 10 }
+const LOOK: Record<Mat | 'paint', [number, number]> = { metal: [0.92, 0.3], wood: [0, 0.62], plastic: [0, 0.28], rubber: [0, 0.75], glass: [0.1, 0.04], stone: [0, 0.9], flesh: [0, 0.38], glow: [0, 0.5], fur: [0, 0.95], gold: [1, 0.2], paint: [0.35, 0.24] }
+export function stuff(color: string, mat: Mat | 'paint'): Stuff {
   const m = new THREE.MeshStandardMaterial({ color, metalness: LOOK[mat][0], roughness: LOOK[mat][1] }) as Stuff
   if (mat === 'glow') { m.emissive.set(color); m.emissiveIntensity = 2.6 }
   if (mat === 'glass') { m.transparent = true; m.opacity = 0.72 }
@@ -27,15 +27,17 @@ export function stuff(color: string, mat: Mat | 'skin'): Stuff {
       else if (kind == 8) { float g = n3(vec3(vP.x * 130., vP.y * 26., vP.z * 130.)); diffuseColor.rgb *= .55 + .7 * g; }
       else if (kind == 6) { diffuseColor.rgb *= .8 + .35 * na; rough2 = nb * .25; }
       else if (kind == 0 || kind == 9) { rough2 = n3(vec3(vP.x * 70., vP.y * 9., vP.z * 70.)) * .22; diffuseColor.rgb *= .9 + .12 * na; }
+      else if (kind == 10) { float sc = smoothstep(.71, .76, n3(vec3(vP.x * 13., vP.y * 90., vP.z * 13.) + 3.)) * smoothstep(.42, .6, na); diffuseColor.rgb *= .88 + .2 * na; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.42, .44, .46), sc * .75); rough2 = nb * .1 + sc * .2; }
       else if (kind != 7) { rough2 = nb * .08; }
+      float hole = 0.;
       float bl = smoothstep(.62, .5, 1. - gore * .62 + (na - .5) * .75 + (nb - .5) * .2) * step(.01, gore);
-      for (int i = 0; i < ${WOUNDS}; i++) { vec4 w = wounds[i]; if (w.w <= 0.) continue; vec3 q = vP - w.xyz; if (q.y < 0.) q.y *= .42; float d = length(q) + (na - .5) * w.w * 1.1 + (nb - .5) * w.w * .5; bl = max(bl, 1. - smoothstep(w.w * .75, w.w * .92, d)); }
+      for (int i = 0; i < ${WOUNDS}; i++) { vec4 w = wounds[i]; if (w.w <= 0.) continue; vec3 q = vP - w.xyz; if (q.y < 0.) q.y *= .42; float d = length(q) + (na - .5) * w.w * 1.1 + (nb - .5) * w.w * .5; bl = max(bl, 1. - smoothstep(w.w * .75, w.w * .92, d)); if (kind == 10) hole = max(hole, 1. - smoothstep(w.w * .22, w.w * .3, d)); }
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.018, .014, .012) + nb * .03, clamp(char * 1.6 - na * .8, 0., 1.) * .95);
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.62, .82, .95) + nb * .2, clamp(frost * 1.5 - na * .6, 0., 1.) * .85);
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.30, .004, .008) * (.55 + .8 * na), bl); wet = bl; diffuseColor.a = max(diffuseColor.a, bl);`)
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.30, .004, .008) * (.55 + .8 * na), bl); bl *= 1. - hole; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.025, .024, .026), hole); wet = bl; diffuseColor.a = max(diffuseColor.a, bl);`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness + rough2, .13, wet);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = metalness * (1. - wet);')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= 1. - wet; totalEmissiveRadiance += vec3(1., .85, .8) * flash; totalEmissiveRadiance += vec3(1., .22, .02) * smoothstep(.55, .9, n3(vP * 22.)) * char * 1.2;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= 1. - wet * .75; totalEmissiveRadiance += vec3(1., .85, .8) * flash; totalEmissiveRadiance += vec3(1., .22, .02) * smoothstep(.55, .9, n3(vP * 22.)) * char * 1.2;')
   }
   m.customProgramCacheKey = () => 'stuff'
   return m

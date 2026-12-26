@@ -1,12 +1,13 @@
 // The fight. Every screen runs this by itself from the same weapons and seed and must get the same result,
 // so: only + - * / and Math.sqrt/abs/min/max/floor in here, no Math.sin or Math.random, and nothing from the drawing side.
 import R from '@dimforge/rapier3d-deterministic-compat'
-import type { Weapon, V3 } from './weapon.ts'
+import type { Weapon, V3, Ammo, Effect } from './weapon.ts'
+import type { Twist } from './twists.ts'
 
 export const DT = 1 / 120, RADIUS = 5.6, CHEW = -1.55
 export const ready = () => R.init()
-export const PELVIS = 0, CHEST = 1, HEAD = 2, UARM_R = 3, FARM_R = 4, UARM_L = 5, FARM_L = 6, ULEG_R = 7, LLEG_R = 8, ULEG_L = 9, LLEG_L = 10, WEAPON = 11
-export const PARENT = [-1, 0, 1, 1, 3, 1, 5, 0, 7, 0, 9, 4]
+export const PELVIS = 0, CHEST = 1, HEAD = 2, UARM_R = 3, FARM_R = 4, UARM_L = 5, FARM_L = 6, ULEG_R = 7, LLEG_R = 8, ULEG_L = 9, LLEG_L = 10, WEAPON = 11, OFF = 12, PET = 20
+export const PARENT = [-1, 0, 1, 1, 3, 1, 5, 0, 7, 0, 9, 4, 6]
 type Q = [number, number, number, number]
 /** Rest position of each body, its mass, how hard it is to turn, where it joins its parent (from itself, from the parent). The right hand is on the minus x side. */
 export const BODY: { at: V3; m: number; i: number; self: V3; par: V3 }[] = [
@@ -35,15 +36,31 @@ export type Ev =
   | { k: 'shot'; i: number; at: V3; dir: V3 }
   | { k: 'swing'; i: number; heavy: number }
   | { k: 'slam'; at: V3; v: number }
+  | { k: 'block'; i: number; at: V3; broke: boolean }
+  | { k: 'plate'; i: number; part: number; at: V3 }
+  | { k: 'cast'; i: number }
+  | { k: 'warn'; at: V3 }
+  | { k: 'fall'; what: 'anvil' | 'bolt'; at: V3 }
+  | { k: 'spell'; i: number; kind: string; at: V3; fx: string; dur: number }
+  | { k: 'boom'; kind: string; at: V3; fx: string }
+  | { k: 'heal'; i: number }
+  | { k: 'bite'; i: number; at: V3; fx: string }
+  | { k: 'pethit'; i: number; at: V3; dead: boolean }
 export type How = 'beheaded' | 'halved' | 'popped' | 'exploded' | 'shattered' | 'bled out' | 'burned' | 'poisoned' | 'stung' | 'shredded' | 'beaten'
-interface Attack { kind: 'swing' | 'smash' | 'stab' | 'spin' | 'shoot' | 'ram'; t: number; dur: number; hit: number[]; last: number; leap: boolean; fired: boolean; side: number }
+interface Attack { kind: 'swing' | 'smash' | 'stab' | 'spin' | 'shoot' | 'beam' | 'ram'; t: number; dur: number; hit: number[]; hit2: number[]; last: number; leap: boolean; fired: boolean; side: number }
 export interface Fighter {
   i: number; w: Weapon; hp: number; b: R.RigidBody[]; j: (R.ImpulseJoint | null)[]; gone: boolean[]; limb: number[]
   /** 1 stands firm, 0 is limp. */
   up: number; down: number; atk: Attack | null; cd: number; fx: number; fz: number; foe: number; stride: number; side: number; think: number
   burn: number; ice: number; shock: number; poison: number; goo: number; swarm: number; bleed: number; lastBy: number; dead: boolean; deadAt: number; how: How | null
+  shield: number; plate: number[]; cast: { t: number; done: boolean } | null; magic: number; pet: Pet | null; beam: { a: V3; b: V3 } | null
 }
-export interface Shot { b: R.RigidBody; i: number; t: number; w: Weapon; on: boolean }
+export interface Pet { b: R.RigidBody; hp: number; cd: number; t: number; fx: number; fz: number; dead: boolean; r: number }
+interface Src { fx: Effect; sharp: number; mass: number }
+export interface Vacuum { b: R.RigidBody; x: number; z: number; a: number; vx: number; vz: number; cd: number }
+export interface Falling { what: 'anvil' | 'bolt'; x: number; z: number; t: number; done: boolean }
+interface Zone { kind: 'rain' | 'strike' | 'pull'; t: number; next: number; at: V3; by: number }
+export interface Shot { b: R.RigidBody; i: number; t: number; on: boolean; ammo: Ammo; dmg: number; src: Src; home: number; force: number; magic: boolean }
 
 // ---- exact maths ----
 const PI = 3.141592653589793
@@ -75,28 +92,31 @@ const MOVES: Record<Attack['kind'], Key[]> = {
   stab: [GUARD, [0.36, [-0.4, -0.35, -0.85], [-0.1, 0.05, 1], [0.05, 0.02, 1], -0.7], [0.5, [-0.1, 0, 1], [0.05, 0, 1], [0.03, 0, 1], 0.55], [0.68, [-0.1, 0, 1], [0.05, 0, 1], [0.03, 0, 1], 0.55], [1, ...(GUARD.slice(1) as [V3, V3, V3, number])]],
   spin: [GUARD, [0.2, [-1, 0, 0], [-1, 0, 0.1], [-1, 0.1, -0.1], 0], [0.9, [-1, 0, 0], [-1, 0, 0.1], [-1, 0, -0.1], 0], [1, ...(GUARD.slice(1) as [V3, V3, V3, number])]],
   shoot: [GUARD, [0.3, [-0.2, -0.1, 1], [0.1, 0.05, 1], [0, 0.03, 1], -0.1], [0.5, [-0.2, -0.05, 1], [0.1, 0.05, 1], [0, 0.03, 1], -0.1], [0.56, [-0.2, 0.25, 0.9], [0, 0.6, 0.8], [0, 0.6, 0.8], -0.3], [1, ...(GUARD.slice(1) as [V3, V3, V3, number])]],
+  beam: [GUARD, [0.3, [-0.3, -0.35, 0.9], [0.1, 0.05, 1], [0, 0.02, 1], -0.15], [0.85, [-0.3, -0.35, 0.9], [0.1, 0.05, 1], [0, 0.02, 1], 0.1], [1, ...(GUARD.slice(1) as [V3, V3, V3, number])]],
   ram: [GUARD, [0.4, [-0.4, -0.6, -0.7], [-0.2, -0.8, -0.5], [0, 1, 0], 0], [0.7, [-0.4, -0.6, -0.8], [-0.2, -0.8, -0.6], [0, 1, 0], 0], [1, ...(GUARD.slice(1) as [V3, V3, V3, number])]],
 }
 const mix = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 function keyed(k: Key[], t: number): Key { for (let i = 1; i < k.length; i++) if (t <= k[i][0]) { const a = k[i - 1], b = k[i], u = (t - a[0]) / (b[0] - a[0]), s = u * u * (3 - 2 * u); return [t, mix(a[1], b[1], s), mix(a[2], b[2], s), mix(a[3], b[3], s), a[4] + (b[4] - a[4]) * s] } return k[k.length - 1] }
 
 export class Fight {
-  world: R.World; q: R.EventQueue; f: Fighter[] = []; shots: Shot[] = []; ev: Ev[] = []; t = 0
+  world: R.World; q: R.EventQueue; f: Fighter[] = []; shots: Shot[] = []; zones: Zone[] = []; ev: Ev[] = []; t = 0
   over = false; winner = -1; overAt = 0
+  vacuum: Vacuum | null = null; mines: { x: number; z: number; on: boolean }[] = []; falling: Falling[] = []; private tw: Set<string>; private g = 16; private spite: { t: number; i: number }[] = []; private nextAnvil = 2; private nextBolt = 2.6; private ripped = false
   private s: number; private own = new Map<number, [number, number]>(); private shotOf = new Map<number, Shot>(); private ground = -1; private v: { l: V3; a: V3 }[][] = []
-  constructor(weapons: Weapon[], seed: number) {
-    this.s = seed | 0; this.world = new R.World({ x: 0, y: -16, z: 0 }); this.world.timestep = DT; this.world.numSolverIterations = 6; this.q = new R.EventQueue(true)
+  constructor(weapons: Weapon[], seed: number, twists: readonly (Twist | string)[] = []) {
+    this.tw = new Set(twists); if (this.tw.has('moon')) this.g = 5
+    this.s = seed | 0; this.world = new R.World({ x: 0, y: -this.g, z: 0 }); this.world.timestep = DT; this.world.numSolverIterations = 6; this.q = new R.EventQueue(true)
     this.ground = this.world.createCollider(R.ColliderDesc.cylinder(1, RADIUS).setTranslation(0, -1, 0).setFriction(0.9).setCollisionGroups(0x80000fff | 0)).handle
     // Outer wall of the pit, so nobody leaves the room.
     for (let i = 0; i < 24; i++) { const a = (i / 24) * 2 * PI; this.world.createCollider(R.ColliderDesc.cuboid(1.2, 6, 0.3).setTranslation(sin(a) * 8.4, 3, cos(a) * 8.4).setRotation({ x: 0, y: sin(a / 2), z: 0, w: cos(a / 2) }).setFriction(0.1).setRestitution(0.4).setCollisionGroups(0x80000fff | 0)) }
-    weapons.forEach((w, i) => this.add(w, i, weapons.length))
+    weapons.forEach((w, i) => this.add(w, i, weapons.length)); this.furnish()
   }
   rnd() { this.s = (this.s + 0x6d2b79f5) | 0; let t = Math.imul(this.s ^ (this.s >>> 15), 1 | this.s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
   private groups(i: number) { return ((1 << (16 + i)) | (0x8fff & ~(1 << i))) | 0 }
   private add(w: Weapon, i: number, n: number) {
     const a = (i / n) * 2 * PI + 0.6, x = sin(a) * 3.4, z = cos(a) * 3.4, fx = -sin(a), fz = -cos(a), rot = facing(fx, fz), g = this.groups(i), b: R.RigidBody[] = []
     const C = R.ColliderDesc, shapes: (() => R.ColliderDesc)[][] = [
-      [() => C.cuboid(0.15, 0.12, 0.11)], [() => C.cuboid(0.2, 0.2, 0.13)], [() => C.ball(0.17)],
+      [() => C.cuboid(0.15, 0.12, 0.11)], [() => C.cuboid(0.2, 0.2, 0.13)], [() => (this.tw.has('heads') ? C.ball(0.3).setTranslation(0, 0.13, 0) : C.ball(0.17))],
       [() => C.capsule(0.09, 0.065)], [() => C.capsule(0.1, 0.062)], [() => C.capsule(0.09, 0.065)], [() => C.capsule(0.1, 0.062)],
       [() => C.capsule(0.13, 0.085)], [() => C.capsule(0.12, 0.07), () => C.cuboid(0.06, 0.04, 0.12).setTranslation(0, -0.23, 0.05)], [() => C.capsule(0.13, 0.085)], [() => C.capsule(0.12, 0.07), () => C.cuboid(0.06, 0.04, 0.12).setTranslation(0, -0.23, 0.05)],
     ]
@@ -107,10 +127,15 @@ export class Fight {
     const wb = mk([hand.x + h[0], hand.y + h[1], hand.z + h[2]], w.mass, [0, mid, 0], Math.max(0.05, (w.mass * w.reach * w.reach) / 9), 0.6)
     for (const p of w.parts) { const [a1, b1, c1] = p.size.map((s) => s / 2), d = p.s === 'ball' || p.s === 'spikes' || p.s === 'eyes' ? C.ball((a1 + b1 + c1) / 3) : C.cuboid(a1, b1, c1); put(d.setTranslation(...p.at).setRotation({ x: p.q[0], y: p.q[1], z: p.q[2], w: p.q[3] }).setFriction(0.4).setRestitution(0.2), wb, WEAPON) }
     b.push(wb)
-    const o3 = (v: V3) => ({ x: v[0], y: v[1], z: v[2] }), j = b.map((body, p) => (p === 0 ? null : this.world.createImpulseJoint(p === WEAPON ? R.JointData.spherical(o3(HAND), o3([0, 0, 0])) : R.JointData.spherical(o3(BODY[p].par), o3(BODY[p].self)), b[PARENT[p]], body, true)))
-    this.f.push({ i, w, hp: 100, b, j, gone: b.map(() => false), limb: [99, 70, 34, 26, 22, 26, 22, 34, 28, 34, 28, 999], up: 1, down: 0, atk: null, cd: 0.7 + this.rnd() * 0.5, fx, fz, foe: -1, stride: this.rnd() * 6, side: this.rnd() < 0.5 ? 1 : -1, think: 0, burn: 0, ice: 0, shock: 0, poison: 0, goo: 0, swarm: 0, bleed: 0, lastBy: -1, dead: false, deadAt: 0, how: null })
+    const block = (parts: Weapon['parts'], body: R.RigidBody, id: number) => { for (const p of parts) { const [a1, b1, c1] = p.size.map((s) => s / 2); put(C.cuboid(a1, b1, c1).setTranslation(...p.at).setRotation({ x: p.q[0], y: p.q[1], z: p.q[2], w: p.q[3] }).setFriction(0.4).setRestitution(0.2), body, id) } }
+    if (w.off) { const l = b[FARM_L].translation(), h2 = turn(rot, HAND), o = w.off, m = o.kind === 'shield' ? 3 : 2, ob = mk([l.x + h2[0], l.y + h2[1], l.z + h2[2]], m, [0, o.kind === 'shield' ? 0 : o.reach * 0.45, 0], this.offI(w), 0.8); block(o.parts, ob, OFF); b.push(ob) }
+    let pet: Pet | null = null
+    if (w.pet) { const o = turn(rot, [0.9, 0, 0.1]), pb = mk([x + o[0], w.pet.move === 'fly' ? 1.5 : w.pet.r + 0.02, z + o[2]], 9, [0, 0, 0], 0.16, 1.5); put(C.ball(w.pet.r).setFriction(0.2), pb, PET); pet = { b: pb, hp: 26, cd: 1 + this.rnd(), t: this.rnd() * 5, fx, fz, dead: false, r: w.pet.r } }
+    const o3 = (v: V3) => ({ x: v[0], y: v[1], z: v[2] }), j = b.map((body, p) => (p === 0 ? null : this.world.createImpulseJoint(p === WEAPON ? R.JointData.spherical(o3(HAND), o3([0, 0, 0])) : p === OFF ? R.JointData.spherical(o3(HAND), o3(w.off!.kind === 'shield' ? [0, 0, -0.07] : [0, 0, 0])) : R.JointData.spherical(o3(BODY[p].par), o3(BODY[p].self)), b[PARENT[p]], body, true)))
+    this.f.push({ i, w, hp: 100, b, j, gone: b.map(() => false), limb: [99, 56, 27, 18, 15, 18, 15, 24, 19, 24, 19, 999, 999], up: 1, down: 0, atk: null, cd: 0.7 + this.rnd() * 0.5, fx, fz, foe: -1, stride: this.rnd() * 6, side: this.rnd() < 0.5 ? 1 : -1, think: 0, burn: 0, ice: 0, shock: 0, poison: 0, goo: 0, swarm: 0, bleed: 0, lastBy: -1, dead: false, deadAt: 0, how: null, shield: w.off?.kind === 'shield' ? w.off.hp : 0, plate: Array.from({ length: 13 }, (_, p) => (w.armor?.on.includes(p) ? w.armor.hp : 0)), cast: null, magic: 1.8 + this.rnd() * 1.6, pet, beam: null })
     this.v.push(b.map(() => ({ l: [0, 0, 0], a: [0, 0, 0] })))
   }
+  private offI(w: Weapon) { return w.off!.kind === 'shield' ? 0.12 : Math.max(0.04, (2 * w.off!.reach * w.off!.reach) / 9) }
   /** Is this piece still connected to the hips? */
   on(f: Fighter, p: number): boolean { for (; p > 0; p = PARENT[p]) if (!f.j[p] || f.gone[p]) return false; return !f.gone[0] }
   armed(f: Fighter) { return this.on(f, WEAPON) }
@@ -119,7 +144,8 @@ export class Fight {
 
   step() {
     this.t += DT
-    for (const f of this.f) { if (!f.dead) { this.mind(f); this.status(f) } this.drive(f) }
+    for (const f of this.f) { if (!f.dead) { this.mind(f); this.status(f) } else f.beam = null; this.drive(f); if (f.pet) this.petMind(f, f.pet) }
+    this.room(); this.magic()
     for (const s of this.shots) if (s.on && (s.t += DT) > 3) this.drop(s)
     for (const f of this.f) f.b.forEach((b, p) => { if (f.gone[p]) return; const l = b.linvel(), a = b.angvel(), v = this.v[f.i][p]; v.l = [l.x, l.y, l.z]; v.a = [a.x, a.y, a.z] })
     this.world.step(this.q)
@@ -142,17 +168,19 @@ export class Fight {
       const o = this.pos(this.f[f.foe], CHEST), dx = o[0] - me[0], dz = o[2] - me[2], d = len(dx, 0, dz) || 1, nx = dx / d, nz = dz / d
       const spin = f.atk?.kind === 'spin', rate = f.atk && !spin ? 5 : 9
       if (!spin && f.up > 0.3) { f.fx += (nx - f.fx) * rate * DT; f.fz += (nz - f.fz) * rate * DT; const l = len(f.fx, 0, f.fz); if (l < 0.05) { f.fx = nz; f.fz = -nx } else { f.fx /= l; f.fz /= l } }
-      const shoot = armed && f.w.style === 'shoot', want = shoot ? 3.6 : armed ? 0.42 + f.w.reach * 0.72 : 0.7
+      const shoot = armed && (f.w.style === 'shoot' || f.w.style === 'beam'), want = shoot ? 3.6 : armed ? 0.42 + f.w.reach * 0.72 : 0.7
       const go = clamp((d - want) * 2.2, -1, 1), circle = f.atk ? 0.15 : 0.45
-      let sp = (armed ? 3.3 : 4) * (1.12 - f.w.mass * 0.05); if (f.atk) sp *= f.atk.kind === 'spin' ? 1 : 0.8
+      let sp = (armed ? 3.3 : 4) * (1.12 - f.w.mass * 0.05) * (1 - (f.w.armor?.weight ?? 0) * 0.14); if (f.atk) sp *= f.atk.kind === 'spin' ? 1 : 0.8
       vx = (nx * go + nz * circle * f.side) * sp; vz = (nz * go - nx * circle * f.side) * sp
       // Keep off the edge, but not perfectly.
       const r = len(me[0], 0, me[2]); if (r > RADIUS - 2) { const k = (r - RADIUS + 2) * 3.2; vx -= (me[0] / r) * k; vz -= (me[2] / r) * k }
       f.cd -= DT * (f.ice > 0 ? 0.6 : 1)
-      if (!f.atk && f.cd <= 0 && f.up > 0.75 && f.down <= 0 && f.shock <= 0 && d < (shoot ? 8 : want + 0.55)) {
+      if (f.w.spell && !f.cast && !f.atk && (f.magic -= DT) <= 0 && f.up > 0.8 && f.down <= 0 && f.shock <= 0 && d < 8 && this.on(f, UARM_L)) { f.cast = { t: 0, done: false }; f.magic = 4.4 + this.rnd() * 1.8; this.ev.push({ k: 'cast', i: f.i }) }
+      if (f.cast) { f.cast.t += DT; if (!f.cast.done && f.cast.t > 0.45) { f.cast.done = true; this.spell(f, this.f[f.foe]) } if (f.cast.t > 0.75) f.cast = null }
+      if (!f.atk && !f.cast && f.cd <= 0 && f.up > 0.75 && f.down <= 0 && f.shock <= 0 && d < (shoot ? 8 : want + 0.55)) {
         const kind = armed ? (!shoot && f.w.style !== 'spin' && this.rnd() < 0.28 ? (['swing', 'smash', 'stab'] as const)[Math.floor(this.rnd() * 3)] : f.w.style) : 'ram'
         const leap = legs === 2 && (kind === 'smash' || kind === 'swing' || kind === 'ram') && this.rnd() < 0.38
-        f.atk = { kind, t: 0, dur: armed ? f.w.time : 0.7, hit: [], last: 0, leap, fired: false, side: this.rnd() < 0.5 ? 1 : -1 }
+        f.atk = { kind, t: 0, dur: (armed ? f.w.time : 0.7) * (this.tw.has('caffeine') ? 0.55 : 1), hit: [], hit2: [], last: 0, leap, fired: false, side: this.rnd() < 0.5 ? 1 : -1 }
         this.ev.push({ k: 'swing', i: f.i, heavy: f.w.mass })
       }
       const a = f.atk
@@ -160,21 +188,24 @@ export class Fight {
         const was = a.t; a.t += (DT / a.dur) * (f.ice > 0 ? 0.65 : 1)
         const launch = a.kind === 'spin' ? 0.2 : 0.3
         if (was < launch && a.t >= launch) { const up = a.leap ? 4.6 : 0.6, fwd = a.kind === 'ram' ? 5.5 : a.leap ? 3.4 : a.kind === 'spin' ? 1 : 2.2; if (!shoot) for (let p = 0; p < 11; p++) if (this.on(f, p)) this.push(f, p, [nx * fwd, up, nz * fwd]) }
-        if (a.kind === 'spin') { const w = 15 * DT * (a.t > 0.15 && a.t < 0.92 ? 1 : 0.4) * a.side, c = cos(w), s = sin(w), x = f.fx * c + f.fz * s; f.fz = f.fz * c - f.fx * s; f.fx = x; if (a.t - a.last > 0.22) { a.last = a.t; a.hit = [] } }
+        if (a.kind === 'spin') { const w = 15 * DT * (a.t > 0.15 && a.t < 0.92 ? 1 : 0.4) * a.side, c = cos(w), s = sin(w), x = f.fx * c + f.fz * s; f.fz = f.fz * c - f.fx * s; f.fx = x; if (a.t - a.last > 0.22) { a.last = a.t; a.hit = []; a.hit2 = [] } }
         if (a.kind === 'shoot' && !a.fired && a.t > 0.5) { a.fired = true; this.fire(f, o) }
-        if (a.t >= 1) { f.atk = null; f.cd = 0.12 + this.rnd() * 0.4 }
+        f.beam = null; if (a.kind === 'beam' && armed && a.t > 0.36 && a.t < 0.8) this.beam(f, a, o)
+        if (a.t >= 1) { f.atk = null; f.cast = null; f.cd = 0.12 + this.rnd() * 0.4 }
       }
     }
+    if (f.cd > 0 && this.tw.has('caffeine')) f.cd -= DT
+    if (!f.atk) f.beam = null
     const grip = f.up * (f.goo > 0 ? 0.35 : 1) * (f.ice > 0 ? 0.55 : 1) * (legs === 2 ? 1 : legs ? 0.7 : 0.35)
     const low = me[1] < 1.35 && len(me[0], 0, me[2]) < RADIUS + 0.15
     if (low && f.up > 0.25) {
-      const v = f.b[PELVIS].linvel(), k = 9 * DT * f.up, ax = clamp(vx * grip - v.x, -4, 4) * k, az = clamp(vz * grip - v.z, -4, 4) * k
-      for (let p = 0; p < 12; p++) if (this.on(f, p)) this.push(f, p, [ax, 0, az])
+      const v = f.b[PELVIS].linvel(), k = (this.tw.has('ice') ? 2.2 : 9) * DT * f.up, ax = clamp(vx * grip - v.x, -4, 4) * k, az = clamp(vz * grip - v.z, -4, 4) * k
+      for (let p = 0; p < f.b.length; p++) if (this.on(f, p)) this.push(f, p, [ax, 0, az])
       // Hold the hips up. Without a leg it hops, without both it drags itself along.
-      let m = 0; for (let p = 0; p < 12; p++) if (this.on(f, p)) m += f.b[p].mass()
+      let m = 0; for (let p = 0; p < f.b.length; p++) if (this.on(f, p)) m += f.b[p].mass()
       f.stride += len(v.x, 0, v.z) * DT * 3.1 + DT * 0.6
       const hop = legs === 1 ? Math.max(0, sin(f.stride * 2.4)) * 0.14 : 0, h = (legs ? 0.96 : 0.36) + hop + sin(f.stride * 2) * 0.02 - (f.atk && f.atk.t < 0.35 ? 0.09 : 0)
-      const F = clamp(16 + (h - me[1]) * 190 - v.y * 22, 0, 62) * m * DT * Math.min(1, f.up * 1.3)
+      const F = clamp(this.g + (h - me[1]) * 190 - v.y * 22, 0, 62) * m * DT * Math.min(1, f.up * 1.3)
       f.b[PELVIS].applyImpulse({ x: 0, y: F * 0.6, z: 0 }, true); if (this.on(f, CHEST)) f.b[CHEST].applyImpulse({ x: 0, y: F * 0.4, z: 0 }, true)
     }
     if (f.down > 0) { f.down -= DT; f.up = Math.max(0.03, f.up - DT * 9) } else f.up = Math.min(1, f.up + DT * 1.7)
@@ -193,20 +224,22 @@ export class Fight {
     const s = sin(f.stride * 2.4), c = cos(f.stride * 2.4), flail = f.swarm > 0 || f.burn > 0.4 ? 1 : 0
     const lean = legs ? 0.1 + fwd * 0.14 + (f.atk?.kind === 'ram' ? 0.75 : strike ? 0.22 : 0) : 1.1
     const breathe = sin(this.t * 3 + f.i) * 0.04
-    const set = (p: number, local: Q, w: number, zeta = 1) => { if (this.on(f, p) || (p === WEAPON && f.j[WEAPON])) this.torque(f.b[p], p === WEAPON ? 0 : BODY[p].i, mul(base, local), w * (p === WEAPON ? 1 : 1), zeta, up) }
+    const set = (p: number, local: Q, w: number, zeta = 1) => { if (this.on(f, p)) this.torque(f.b[p], BODY[p].i, mul(base, local), w, zeta, up) }
     if (up > 0.02) {
       set(PELVIS, mul(rotY(k[4] * 0.35), rotX(lean * 0.4)), 24)
       set(CHEST, mul(rotY(k[4]), rotX(lean + breathe)), 26)
       set(HEAD, mul(rotY(k[4] * 0.2), rotX(lean * 0.35 - breathe)), 20)
       const tw = strike ? 44 : 28
       set(UARM_R, aim(k[1], -1), tw); set(FARM_R, aim(k[2], -1), tw)
-      const wave = sin(this.t * 17 + f.i)
-      set(UARM_L, aim(flail ? [0.6, 0.9 + wave * 0.5, 0.2] : air ? [0.9, 0.5, 0.2] : [0.55, -0.75, 0.3 - s * 0.35 * sp - k[4] * 0.25], -1), 22)
-      set(FARM_L, aim(flail ? [0.3 - wave * 0.5, 1, 0.3] : air ? [0.8, 0.7, 0.4] : [0.05, 0.35, 0.9], -1), 22)
+      const wave = sin(this.t * 17 + f.i), off = this.on(f, OFF) ? f.w.off! : null, magic = f.cast ? Math.min(1, f.cast.t * 4) : 0
+      const m2 = off?.kind === 'weapon' ? (f.atk ? keyed(MOVES[f.atk.kind], Math.max(0, Math.min(1, f.atk.t - 0.1))) : GUARD) : null, mir = (d: V3): V3 => [-d[0], d[1], d[2]]
+      set(UARM_L, aim(magic ? [0.4, 0.75, 0.55] : m2 ? mir(m2[1]) : off ? [0.4, strike ? -0.7 : -0.45, 0.65] : flail ? [0.6, 0.9 + wave * 0.5, 0.2] : air ? [0.9, 0.5, 0.2] : [0.55, -0.75, 0.3 - s * 0.35 * sp - k[4] * 0.25], -1), 22)
+      set(FARM_L, aim(magic ? [0.1, 0.9, 0.5] : m2 ? mir(m2[2]) : off ? [strike ? 0.3 : -0.45, 0.3, 0.85] : flail ? [0.3 - wave * 0.5, 1, 0.3] : air ? [0.8, 0.7, 0.4] : [0.05, 0.35, 0.9], -1), 22)
       const leg = (sw: number, li: number, o: number) => { const th = air ? -0.7 + o * 0.5 : -sw * 0.75 * sp * (fwd < -0.2 ? -1 : 1) - 0.12, kn = air ? 1.1 : 0.2 + Math.max(0, li) * 1.25 * sp; return [mul(rotY(o * 0.12), rotX(th)), mul(rotY(o * 0.12), rotX(th + kn))] as const }
       const [ur, lr] = leg(s, c, -1), [ul, ll] = leg(-s, -c, 1)
       if (legs) { set(ULEG_R, ur, 24); set(LLEG_R, lr, 24); set(ULEG_L, ul, 24); set(LLEG_L, ll, 24) }
       if (this.on(f, WEAPON)) { const w = f.w; this.torque(f.b[WEAPON], Math.max(0.05, (w.mass * w.reach * w.reach) / 9), mul(base, aim(k[3], 1)), strike ? 42 : 26, 1, up) }
+      if (off) this.torque(f.b[OFF], this.offI(f.w), mul(base, m2 ? aim(mir(m2[3]), 1) : rotY(strike ? 0.5 : -0.1)), 30, 1, up)
     }
     // Joints that bend too far push back, so limp bodies fold like bodies.
     for (let p = 1; p < 11; p++) if (f.j[p] && !f.gone[p] && !f.gone[PARENT[p]] && up < 0.5) {
@@ -224,30 +257,97 @@ export class Fight {
   private fire(f: Fighter, o: V3) {
     const am = f.w.ammo, q = f.b[WEAPON].rotation(), t = f.b[WEAPON].translation(), tip = turn(q, [0, f.w.reach + 0.05, 0]); if (!am) return
     const at: V3 = [t.x + tip[0], t.y + tip[1], t.z + tip[2]]; let d: V3 = [o[0] - at[0], o[1] - at[1], o[2] - at[2]]; const l = len(...d) || 1, sp = 19
-    d = [d[0] / l, d[1] / l + (l * 16) / (2 * sp * sp), d[2] / l]
+    d = [d[0] / l, d[1] / l + (l * this.g) / (2 * sp * sp), d[2] / l]
     for (let n = 0; n < am.n; n++) {
       const s = am.n > 1 ? 0.13 : 0.05, v: V3 = [d[0] + (this.rnd() - 0.5) * 2 * s, d[1] + (this.rnd() - 0.5) * s, d[2] + (this.rnd() - 0.5) * 2 * s]
-      const b = this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...at).setLinvel(v[0] * sp, v[1] * sp, v[2] * sp).setAngvel({ x: this.rnd() * 9, y: this.rnd() * 9, z: this.rnd() * 9 }).setCcdEnabled(true).setCanSleep(false))
-      const c = this.world.createCollider(R.ColliderDesc.ball(am.r).setDensity(0.6 / (4.19 * am.r * am.r * am.r)).setRestitution(0.5).setCollisionGroups(this.groups(f.i)).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS), b), shot = { b, i: f.i, t: 0, w: f.w, on: true }
-      this.shots.push(shot); this.shotOf.set(c.handle, shot)
+      this.launch(f, at, [v[0] * sp, v[1] * sp, v[2] * sp], am, (f.w.dmg / Math.max(1, am.n * 0.72)) * 1.05, this.src(f), 0.8 / Math.sqrt(am.n))
     }
     this.ev.push({ k: 'shot', i: f.i, at, dir: d }); for (let p = 0; p < 11; p++) if (this.on(f, p)) this.push(f, p, [-d[0] * 0.7, 0.1, -d[2] * 0.7])
   }
+  private launch(f: Fighter, at: V3, v: V3, ammo: Ammo, dmg: number, src: Src, force: number, home = -1, magic = false) {
+    const b = this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...at).setLinvel(v[0], v[1], v[2]).setAngvel({ x: this.rnd() * 9, y: this.rnd() * 9, z: this.rnd() * 9 }).setCcdEnabled(true).setCanSleep(false).setGravityScale(home >= 0 ? 0 : 1))
+    const c = this.world.createCollider(R.ColliderDesc.ball(ammo.r).setDensity(0.6 / (4.19 * ammo.r * ammo.r * ammo.r)).setRestitution(0.5).setCollisionGroups(this.groups(f.i)).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS), b), shot: Shot = { b, i: f.i, t: 0, on: true, ammo, dmg, src, home, force, magic }
+    this.shots.push(shot); this.shotOf.set(c.handle, shot)
+  }
+  /** A straight ray from the weapon that keeps hurting whatever it touches first. */
+  private beam(f: Fighter, a: Attack, o: V3) {
+    const t = f.b[WEAPON].translation(), q = f.b[WEAPON].rotation(), tip = turn(q, [0, f.w.reach, 0]), at: V3 = [t.x + tip[0], t.y + tip[1], t.z + tip[2]], w = turn(q, [0, 1, 0]), sway = sin(a.t * 16 + f.i) * 0.09
+    let d: V3 = [o[0] - at[0], o[1] - 0.1 + sway * 3 - at[1], o[2] - at[2]]; const l = len(...d) || 1; d = [d[0] / l * 0.8 + w[0] * 0.2 + sway * d[2] / l, d[1] / l * 0.8 + w[1] * 0.2, d[2] / l * 0.8 + w[2] * 0.2 - sway * d[0] / l]; const n = len(...d) || 1; d = [d[0] / n, d[1] / n, d[2] / n]
+    let far = 9, who: Fighter | null = null, part = -1
+    for (const e of this.f) if (e !== f && !e.dead) for (let p = 0; p < e.b.length; p++) { if (e.gone[p] || p === WEAPON || (p === OFF && (e.w.off!.kind !== 'shield' || !this.on(e, OFF)))) continue; const c = this.pos(e, p), x = c[0] - at[0], y = c[1] - at[1], z = c[2] - at[2], k = x * d[0] + y * d[1] + z * d[2]; if (k < 0 || k > far) continue; const m = len(x - d[0] * k, y - d[1] * k, z - d[2] * k); if (m < (p === OFF ? 0.26 : p === CHEST ? 0.21 : p <= HEAD ? 0.17 : 0.11)) { far = k; who = e; part = p } }
+    const end: V3 = [at[0] + d[0] * far, at[1] + d[1] * far, at[2] + d[2] * far]; f.beam = { a: at, b: end }
+    if (!who || a.t - a.last < 0.07) return
+    a.last = a.t; if (part === OFF) return this.block(who, f.w.dmg / 5, end)
+    this.hurt(who, part, f, end, d, f.w.dmg / 5, 0.22, this.src(f))
+  }
+  private src(f: Fighter): Src { return { fx: f.w.effect, sharp: f.w.sharp, mass: f.w.mass } }
+  // ---- spells ----
+  private spell(f: Fighter, o: Fighter) {
+    const s = f.w.spell!, src: Src = { fx: s.effect, sharp: 0.3, mass: 3 }, c = this.pos(f, CHEST), t = this.pos(o, CHEST), hand = this.pos(f, FARM_L), at: V3 = s.kind === 'nova' || s.kind === 'heal' ? [c[0], 0.3, c[2]] : s.kind === 'bolt' ? [hand[0], hand[1] + 0.2, hand[2]] : [t[0], 0, t[2]]
+    this.ev.push({ k: 'spell', i: f.i, kind: s.kind, at, fx: s.effect, dur: s.kind === 'rain' ? 1.5 : s.kind === 'pull' ? 1.3 : 0.6 })
+    if (s.kind === 'bolt') for (const k of [-1, 0, 1]) { const x = t[0] - at[0], z = t[2] - at[2], l = len(x, 0, z) || 1; this.launch(f, [at[0], at[1] + 0.1, at[2]], [(x / l) * 6 + (z / l) * k * 5, 3 + this.rnd() * 2, (z / l) * 6 - (x / l) * k * 5], s.item, s.power / 2.6, src, 0.5, o.i, true) }
+    else if (s.kind === 'heal') { f.hp = Math.min(100, f.hp + s.power * 1.1); f.burn = f.poison = f.swarm = f.bleed = 0; this.ev.push({ k: 'heal', i: f.i }) }
+    else if (s.kind === 'nova') this.burst(f, [c[0], 0.6, c[2]], 3.1, s.power * 0.95, src, 'nova')
+    else this.zones.push({ kind: s.kind, t: 0, next: 0, at, by: f.i })
+  }
+  private burst(f: Fighter, at: V3, range: number, dmg: number, src: Src, kind: string) {
+    this.ev.push({ k: 'boom', kind, at, fx: src.fx })
+    for (const e of this.f) if (e !== f && !e.dead) { const p = this.pos(e, CHEST), x = p[0] - at[0], z = p[2] - at[2], l = len(x, 0, z) || 1; if (l < range) this.hurt(e, this.rnd() < 0.5 ? CHEST : ULEG_R + Math.floor(this.rnd() * 4), f, p, [(x / l) * 0.8, 0.6, (z / l) * 0.8], dmg, 1.1, src) }
+  }
+  private magic() {
+    for (const s of this.shots) if (s.on && s.home >= 0) {
+      const o = this.f[s.home]; if (o.dead || s.t < 0.12) continue; const t = s.b.translation(), v = s.b.linvel(), c = this.pos(o, CHEST), x = c[0] - t.x, y = c[1] - t.y, z = c[2] - t.z, l = len(x, y, z) || 1, k = Math.min(1, DT * 7)
+      s.b.setLinvel({ x: v.x + ((x / l) * 11 - v.x) * k, y: v.y + ((y / l) * 11 - v.y) * k, z: v.z + ((z / l) * 11 - v.z) * k }, true)
+    }
+    for (const z of this.zones) {
+      const f = this.f[z.by], s = f.w.spell!, src: Src = { fx: s.effect, sharp: 0.3, mass: 3 }; z.t += DT
+      if (z.kind === 'rain' && z.t > z.next && z.t < 1.4) { z.next = z.t + 0.17; this.launch(f, [z.at[0] + (this.rnd() - 0.5) * 2, 6.5, z.at[2] + (this.rnd() - 0.5) * 2], [0, -7, 0], { ...s.item, r: s.item.r * 1.5 }, s.power / 2.2, src, 0.7, -1, true) }
+      if (z.kind === 'strike' && z.t >= 0.55) { this.burst(f, z.at, 1.25, s.power * 1.35, src, 'strike'); z.t = 99 }
+      if (z.kind === 'pull') { for (const e of this.f) if (e !== f) for (let p = 0; p < e.b.length; p++) { if (e.gone[p]) continue; const c = this.pos(e, p), x = z.at[0] - c[0], y = 1.4 - c[1], w = z.at[2] - c[2], l = len(x, y, w) || 1; if (l < 3.4) this.push(e, p, [(x / l) * 30 * DT, (y / l) * 32 * DT, (w / l) * 30 * DT]) } if (z.t >= 1.3) { this.burst(f, [z.at[0], 1.2, z.at[2]], 2.2, s.power * 1.1, src, 'pull'); z.t = 99 } }
+    }
+    this.zones = this.zones.filter((z) => z.t < 2)
+  }
+  // ---- pets ----
+  private petMind(f: Fighter, p: Pet) {
+    if (p.dead) return
+    const t = p.b.translation(), v = p.b.linvel(), fly = f.w.pet!.move === 'fly', hop = f.w.pet!.move === 'hop'; p.t += DT; p.cd -= DT
+    if (t.y < CHEW) { this.ev.push({ k: 'chew', i: f.i, part: PET, at: [t.x, t.y, t.z] }); p.dead = true; p.b.setEnabled(false); return }
+    const foe = !f.dead && f.foe >= 0 ? this.f[f.foe] : null; let vx = 0, vz = 0
+    if (foe && !foe.dead) {
+      const c = this.pos(foe, CHEST), x = c[0] - t.x, z = c[2] - t.z, d = len(x, 0, z) || 1, sp = p.cd > 0.5 ? 1.8 : 4.6, dir = p.cd > 0.75 ? -0.5 : 1; p.fx += (x / d - p.fx) * 8 * DT; p.fz += (z / d - p.fz) * 8 * DT; const l = len(p.fx, 0, p.fz) || 1; p.fx /= l; p.fz /= l
+      vx = (x / d) * sp * dir + (z / d) * 1.2; vz = (z / d) * sp * dir - (x / d) * 1.2
+      if (d < 0.5 + p.r && p.cd <= 0) {
+        p.cd = 1.15 + this.rnd() * 0.5; const list = fly ? [HEAD, CHEST, UARM_L, UARM_R] : [LLEG_L, LLEG_R, ULEG_L, ULEG_R], part = list[Math.floor(this.rnd() * 4)], n = this.on(foe, part) ? part : CHEST, at = this.pos(foe, n)
+        this.ev.push({ k: 'bite', i: f.i, at, fx: f.w.pet!.effect }); this.hurt(foe, n, f, at, [x / d, 0.2, z / d], f.w.pet!.dmg, 0.45, { fx: f.w.pet!.effect, sharp: 0.45, mass: 1 }); p.b.applyImpulse({ x: (x / d) * 14, y: 22, z: (z / d) * 14 }, true)
+      }
+    }
+    const r = len(t.x, 0, t.z); if (r > RADIUS - 1.2) { const k = (r - RADIUS + 1.2) * 5; vx -= (t.x / r) * k; vz -= (t.z / r) * k }
+    const low = t.y < p.r + 0.12 && r < RADIUS, m = 9 * DT
+    if (fly) { p.b.applyImpulse({ x: (vx - v.x) * 4 * m, y: (16 + (1.5 + sin(p.t * 4) * 0.12 - t.y) * 40 - v.y * 7) * m, z: (vz - v.z) * 4 * m }, true) }
+    else if (low) { p.b.applyImpulse({ x: (vx - v.x) * 9 * m, y: 0, z: (vz - v.z) * 9 * m }, true); if (hop && foe && sin(p.t * 9) > 0.6) p.b.applyImpulse({ x: 0, y: 26, z: 0 }, true) }
+    this.torque(p.b, 0.16, facing(p.fx, p.fz), 16, 1, 1)
+  }
+  private hurtPet(f: Fighter, dmg: number, at: V3, d: V3) { const p = f.pet; if (!p || p.dead) return; p.hp -= dmg; p.cd = Math.max(p.cd, 0.8); const k = 9 * 3.5; p.b.applyImpulse({ x: d[0] * k, y: d[1] * k + 20, z: d[2] * k }, true); if (p.hp <= 0) { p.dead = true; p.b.setEnabled(false) } this.ev.push({ k: 'pethit', i: f.i, at, dead: p.dead }) }
+  private block(o: Fighter, dmg: number, at: V3) { o.shield -= dmg; const broke = o.shield <= 0; this.ev.push({ k: 'block', i: o.i, at, broke }); if (broke && o.j[OFF]) { this.cut(o, OFF); this.push(o, OFF, [(this.rnd() - 0.5) * 6, 5, (this.rnd() - 0.5) * 6]) } }
   private drop(s: Shot) { if (!s.on) return; s.on = false; for (let i = 0; i < s.b.numColliders(); i++) this.shotOf.delete(s.b.collider(i).handle); this.world.removeRigidBody(s.b) }
   // ---- hitting ----
   private touch(a: number, b: number) {
     const sa = this.shotOf.get(a), sb = this.shotOf.get(b)
     if (sa || sb) {
       const s = (sa ?? sb)!, o = this.own.get(sa ? b : a); if (!s.on || !o) return
-      const f = this.f[o[0]]; if (o[1] === WEAPON || f.gone[o[1]] || s.i === f.i) return
+      const f = this.f[o[0]]; if (s.i === f.i) return
+      if (o[1] === PET || (o[1] === OFF && f.shield > 0)) { const t = s.b.translation(), v = s.b.linvel(), l = len(v.x, v.y, v.z) || 1; if (o[1] === PET) this.hurtPet(f, s.dmg, [t.x, t.y, t.z], [v.x / l, v.y / l, v.z / l]); else this.block(f, s.dmg, [t.x, t.y, t.z]); this.drop(s); return }
+      if (o[1] >= WEAPON || f.gone[o[1]]) return
       const v = s.b.linvel(), t = s.b.translation(), l = len(v.x, v.y, v.z) || 1
-      if (s.t < 1.2) this.hurt(f, o[1], this.f[s.i], [t.x, t.y, t.z], [v.x / l, v.y / l, v.z / l], (s.w.dmg / Math.max(1, s.w.ammo!.n * 0.72)) * 1.05, 0.8 / Math.sqrt(s.w.ammo!.n))
-      if (s.w.effect !== 'bounce' || this.rnd() < 0.3) this.drop(s)
+      if (s.t < (s.magic ? 3 : 1.2)) this.hurt(f, o[1], this.f[s.i], [t.x, t.y, t.z], [v.x / l, v.y / l, v.z / l], s.dmg, s.force, s.src)
+      if (s.magic || s.src.fx !== 'bounce' || this.rnd() < 0.3) this.drop(s)
       return
     }
     const x = this.own.get(a), y = this.own.get(b)
-    if (!x || !y) { const o = x ?? y; if (o && (a === this.ground || b === this.ground)) { const v = this.v[o[0]][o[1]].l; if (v[1] < -4.5 && !this.f[o[0]].gone[o[1]]) this.ev.push({ k: 'slam', at: this.pos(this.f[o[0]], o[1]), v: -v[1] }) } return }
+    if (!x || !y) { const o = x ?? y; if (o && o[1] !== PET && (a === this.ground || b === this.ground)) { const v = this.v[o[0]][o[1]].l; if (o[1] !== PET && v[1] < -4.5 && !this.f[o[0]].gone[o[1]]) this.ev.push({ k: 'slam', at: this.pos(this.f[o[0]], o[1]), v: -v[1] }) } return }
     if (x[0] === y[0]) return
+    for (const [p, q] of [[x, y], [y, x]]) if (q[1] === OFF && this.f[q[0]].shield > 0 && p[1] !== PET) return this.parry(p, q)
+    if (x[1] === PET && y[1] === PET) return
     if (x[1] === WEAPON && y[1] === WEAPON) {
       const at = this.tip(this.f[x[0]], 0.7), v = this.speed(x[0], WEAPON, at), u = this.speed(y[0], WEAPON, at), r = len(v[0] - u[0], v[1] - u[1], v[2] - u[2])
       if (r > 5) { this.ev.push({ k: 'clash', at, v: r }); for (const o of [x, y]) { const f = this.f[o[0]]; if (!f.dead && f.atk && f.atk.t < 0.55 && this.rnd() < 0.35) f.atk.t = 0.66 } } return
@@ -256,33 +356,46 @@ export class Fight {
   }
   private tip(f: Fighter, k: number): V3 { const t = f.b[WEAPON].translation(), o = turn(f.b[WEAPON].rotation(), [0, f.w.reach * k, 0]); return [t.x + o[0], t.y + o[1], t.z + o[2]] }
   private speed(i: number, p: number, at: V3): V3 { const { l, a } = this.v[i][p], t = this.f[i].b[p].translation(), x = at[0] - t.x, y = at[1] - t.y, z = at[2] - t.z; return [l[0] + a[1] * z - a[2] * y, l[1] + a[2] * x - a[0] * z, l[2] + a[0] * y - a[1] * x] }
+  private parry(p: [number, number], q: [number, number]) {
+    const f = this.f[p[0]], o = this.f[q[0]], a = f.atk; if (f.dead || o.dead || !a || (p[1] !== WEAPON && p[1] !== OFF) || a.t < 0.28 || a.t > 0.85) return
+    const hit = p[1] === OFF ? a.hit2 : a.hit; if (hit.includes(o.i) || !this.on(o, OFF) || this.rnd() < 0.2) return
+    hit.push(o.i); const at = this.pos(o, OFF); this.block(o, p[1] === OFF ? f.w.off!.dmg : f.w.dmg, at); const k = 0.5 + f.w.mass * 0.12; for (let i = 0; i < 11; i++) if (this.on(o, i)) this.push(o, i, [f.fx * k, 0.1, f.fz * k]); if (a.kind !== 'spin' && this.rnd() < 0.5) a.t = Math.max(a.t, 0.68)
+  }
   private weaponHit(from: [number, number], to: [number, number]) {
     const f = this.f[from[0]], o = this.f[to[0]], a = f.atk, ram = a?.kind === 'ram'
-    if (f.dead || !a || o.gone[to[1]] || to[1] === WEAPON || a.hit.includes(o.i)) return
-    if (ram ? from[1] > UARM_L : from[1] !== WEAPON || !this.armed(f)) return
+    const second = from[1] === OFF, hit = second ? a?.hit2 : a?.hit
+    if (from[1] === PET || f.dead || !a || !hit || (to[1] !== PET && o.gone[to[1]]) || to[1] === WEAPON || to[1] === OFF) return
+    if (to[1] === PET ? hit.includes(PET + o.i) : hit.includes(o.i)) return
+    if (ram ? from[1] > UARM_L : second ? f.w.off!.kind !== 'weapon' || !this.on(f, OFF) : from[1] !== WEAPON || !this.armed(f)) return
     if (a.t < 0.28 || a.t > (a.kind === 'spin' ? 0.95 : 0.8)) return
+    if (to[1] === PET) { if (!o.pet || o.pet.dead) return; const t = o.pet.b.translation(); hit.push(PET + o.i); return this.hurtPet(o, second ? f.w.off!.dmg : f.w.dmg, [t.x, t.y, t.z], [f.fx, 0.4, f.fz]) }
     const at = this.pos(o, to[1]), v = this.speed(f.i, from[1], at), u = this.v[o.i][to[1]].l, r: V3 = [v[0] - u[0], v[1] - u[1], v[2] - u[2]], l = len(...r)
     if (l < 2.2) return
-    a.hit.push(o.i)
+    hit.push(o.i)
     const k = clamp(l / 9, 0.55, 1.45) * (a.leap ? 1.25 : 1)
     // Mostly the way the weapon moved, partly straight away from the attacker.
     const d: V3 = [r[0] / l + f.fx * 0.7, r[1] / l * 0.5 + 0.25, r[2] / l + f.fz * 0.7], n = len(...d) || 1
-    this.hurt(o, to[1], f, at, [d[0] / n, d[1] / n, d[2] / n], (ram ? 9 : f.w.dmg) * k, k)
+    this.hurt(o, to[1], f, at, [d[0] / n, d[1] / n, d[2] / n], (ram ? 9 : second ? f.w.off!.dmg : f.w.dmg) * k, second ? k * 0.6 : k, ram ? { fx: 'none', sharp: 0, mass: 2 } : second ? { fx: f.w.off!.effect, sharp: f.w.off!.sharp, mass: 2 } : this.src(f))
   }
-  private hurt(f: Fighter, part: number, by: Fighter, at: V3, dir: V3, dmg: number, force: number) {
-    const w = by.w, fx = this.armed(by) || w.style === 'shoot' ? w.effect : 'none', sharp = this.armed(by) || w.style === 'shoot' ? w.sharp : 0
+  private hurt(f: Fighter, part: number, by: Fighter | null, at: V3, dir: V3, dmg: number, force: number, src: Src) {
+    const { fx, sharp, mass } = src
     dmg *= (part === HEAD ? 1.55 : part >= UARM_R ? 0.85 : 1) * (0.85 + this.rnd() * 0.3) * (this.t > 26 ? 1 + (this.t - 26) / 9 : 1)
-    this.ev.push({ k: 'hit', i: f.i, by: by.i, part, at, dir, dmg, sharp, fx })
-    const kick = (0.6 + w.mass * 0.15 + dmg * 0.03) * force * (1.25 - sharp * 0.45) * (fx === 'bounce' ? 2.1 : fx === 'loud' ? 1.5 : 1) * (f.dead ? 1.5 : 1)
+    if (this.tw.has('glass')) dmg *= 2; if (part === HEAD && this.tw.has('heads')) dmg *= 1.25; if (this.tw.has('moon')) force *= 1.35
+    if (by && !by.dead && !f.dead && this.tw.has('drain')) { by.hp = Math.min(100, by.hp + dmg * 0.35); if (dmg > 9) this.ev.push({ k: 'heal', i: by.i }) }
+    // Armor takes half of it, until that plate comes off.
+    if (f.plate[part] > 0 && !f.dead) { dmg *= 0.5; f.plate[part] -= dmg; if (f.plate[part] <= 0) this.ev.push({ k: 'plate', i: f.i, part, at }) }
+    this.ev.push({ k: 'hit', i: f.i, by: by?.i ?? -1, part, at, dir, dmg, sharp, fx })
+    const kick = (0.6 + mass * 0.15 + dmg * 0.03) * force * (1.25 - sharp * 0.45) * (fx === 'bounce' ? 2.1 : fx === 'loud' ? 1.5 : 1) * (f.dead ? 1.5 : 1)
     for (let p = 0; p < 11; p++) if (this.on(f, p) === this.on(f, part)) this.push(f, p, [dir[0] * kick, dir[1] * kick * 0.6 + kick * 0.22, dir[2] * kick])
     this.push(f, part, [dir[0] * kick * 1.6, dir[1] * kick * 1.6 + 0.8, dir[2] * kick * 1.6])
     if (fx === 'explode' || fx === 'loud') this.blast(at, by, fx)
     if (f.dead) { if (!f.gone[part] && f.j[part] && part && sharp > 0.4) this.cut(f, part); return }
-    f.lastBy = by.i; f.hp -= dmg; f.limb[part] -= dmg * (1 + sharp * 2.6)
+    if (by) f.lastBy = by.i; f.hp -= dmg; f.limb[part] -= dmg * (1 + sharp * 2.6)
     f.up = Math.max(0.05, f.up - dmg / 48 - kick * 0.06); if (kick > 3.4 || dmg > 16 || f.up < 0.3) f.down = 0.35 + this.rnd() * 0.5 + (fx === 'bounce' ? 0.2 : 0)
     if (f.down > 0 || dmg > 12) { f.atk = null; f.cd = Math.max(f.cd, 0.25) }
-    if (fx === 'fire') f.burn = 2.4; if (fx === 'ice') f.ice = 2.4; if (fx === 'electric') f.shock = 0.75; if (fx === 'poison') f.poison = 3; if (fx === 'swarm') f.swarm = 2.7; if (fx === 'goo') f.goo = 3
-    if (f.hp <= 0) { this.die(f, by.i, this.ending(f, part, sharp, fx), at, part); return }
+    if (fx === 'fire') f.burn = 2.4; if (fx === 'ice') f.ice = 2.4; if (fx === 'electric') f.shock = 0.75; if (fx === 'poison') f.poison = 3; if (fx === 'swarm') f.swarm = 2.7; if (fx === 'goo') f.goo = 3; if (fx === 'drain' && by && !by.dead) { by.hp = Math.min(100, by.hp + dmg * 0.4); this.ev.push({ k: 'heal', i: by.i }) }
+    if (f.hp <= 0) { this.die(f, by?.i ?? -1, this.ending(f, part, sharp, fx), at, part); return }
+    if (dmg > 6 && this.tw.has('butter') && this.armed(f) && this.rnd() < 0.3) { this.cut(f, WEAPON); this.push(f, WEAPON, [(this.rnd() - 0.5) * 7, 6, (this.rnd() - 0.5) * 7]); this.ev.push({ k: 'clash', at, v: 6 }) }
     const limb = part >= UARM_R && part < WEAPON
     if (limb && f.limb[part] <= 0 && f.j[part]) { this.cut(f, part); f.bleed += 3 }
   }
@@ -291,34 +404,67 @@ export class Fight {
     if (sharp > 0.42) return part === HEAD || this.rnd() < 0.5 ? (this.on(f, HEAD) ? 'beheaded' : 'halved') : 'halved'
     return part === HEAD || this.rnd() < 0.55 ? 'popped' : 'beaten'
   }
-  private blast(at: V3, by: Fighter, fx: string) {
+  private blast(at: V3, by: Fighter | null, fx: string) {
     this.ev.push({ k: 'blast', at, fx })
-    for (const f of this.f) for (let p = 0; p < 12; p++) { if (f.gone[p]) continue; const t = this.pos(f, p), x = t[0] - at[0], y = t[1] - at[1] + 0.4, z = t[2] - at[2], d = len(x, y, z) || 1; if (d < 2.6) { const k = (2.6 - d) * (fx === 'loud' ? 0.8 : 1.35) * (f === by ? 0.35 : 1); this.push(f, p, [(x / d) * k, (y / d) * k, (z / d) * k]) } }
+    for (const f of this.f) for (let p = 0; p < f.b.length; p++) { if (f.gone[p]) continue; const t = this.pos(f, p), x = t[0] - at[0], y = t[1] - at[1] + 0.4, z = t[2] - at[2], d = len(x, y, z) || 1; if (d < 2.6) { const k = (2.6 - d) * (fx === 'loud' ? 0.8 : 1.35) * (f === by ? 0.35 : 1); this.push(f, p, [(x / d) * k, (y / d) * k, (z / d) * k]) } }
   }
   private cut(f: Fighter, p: number) {
     const j = f.j[p]; if (!j) return
-    const o = turn(f.b[p].rotation(), p === WEAPON ? [0, 0, 0] : BODY[p].self), t = this.pos(f, p), at: V3 = [t[0] + o[0], t[1] + o[1], t[2] + o[2]]
+    const o = turn(f.b[p].rotation(), p >= WEAPON ? [0, 0, 0] : BODY[p].self), t = this.pos(f, p), at: V3 = [t[0] + o[0], t[1] + o[1], t[2] + o[2]]
     this.world.removeImpulseJoint(j, true); f.j[p] = null
-    if (p === WEAPON) return
+    if (p >= WEAPON) return
     this.ev.push({ k: 'cut', i: f.i, part: p, at }); const s = 2.2 + this.rnd() * 2; this.push(f, p, [(this.rnd() - 0.5) * s, s, (this.rnd() - 0.5) * s]); const k = BODY[p].i * 14
     f.b[p].applyTorqueImpulse({ x: (this.rnd() - 0.5) * k, y: (this.rnd() - 0.5) * k, z: (this.rnd() - 0.5) * k }, true)
   }
-  private remove(f: Fighter, p: number) { if (f.gone[p]) return; for (let c = 1; c < 12; c++) if (f.j[c] && (c === p || PARENT[c] === p)) { this.world.removeImpulseJoint(f.j[c]!, true); f.j[c] = null } f.gone[p] = true; f.b[p].setEnabled(false) }
+  private remove(f: Fighter, p: number) { if (f.gone[p]) return; for (let c = 1; c < f.b.length; c++) if (f.j[c] && (c === p || PARENT[c] === p)) { this.world.removeImpulseJoint(f.j[c]!, true); f.j[c] = null } f.gone[p] = true; f.b[p].setEnabled(false) }
   private die(f: Fighter, by: number, how: How, at: V3, part = CHEST) {
     if (f.dead) return
-    f.dead = true; f.hp = 0; f.deadAt = this.t; f.how = how; f.atk = null; this.ev.push({ k: 'die', i: f.i, by, how, at })
+    f.dead = true; f.cast = null; f.hp = 0; f.deadAt = this.t; f.how = how; f.atk = null; if (this.tw.has('spite')) this.spite.push({ t: this.t + 0.7, i: f.i }); this.ev.push({ k: 'die', i: f.i, by, how, at })
     if (how === 'beheaded') { this.cut(f, HEAD); this.push(f, HEAD, [0, 4, 0]) }
     if (how === 'halved') { this.cut(f, CHEST); this.push(f, CHEST, [(this.rnd() - 0.5) * 3, 4.5, (this.rnd() - 0.5) * 3]) }
     if (how === 'popped' && !f.gone[HEAD]) { this.ev.push({ k: 'pop', i: f.i, at: this.pos(f, HEAD) }); this.remove(f, HEAD) }
     if (how === 'exploded' || how === 'shattered') { const c = this.pos(f, CHEST); for (let p = 1; p < 11; p++) { this.cut(f, p); if (f.gone[p]) continue; const t = this.pos(f, p), k = how === 'exploded' ? 7 : 3.4; this.push(f, p, [(t[0] - c[0]) * k * 2 + (this.rnd() - 0.5) * k, k * (0.4 + this.rnd() * 0.8), (t[2] - c[2]) * k * 2 + (this.rnd() - 0.5) * k]) } }
     if (how === 'beaten') for (let p = 0; p < 3; p++) this.push(f, p, [0, 4, 0])
-    if (part !== WEAPON && this.rnd() < 0.8) this.cut(f, WEAPON)
+    if (part !== WEAPON && this.rnd() < 0.8) { this.cut(f, WEAPON); if (f.j[OFF]) this.cut(f, OFF) }
+  }
+  // ---- twists ----
+  private furnish() {
+    if (this.tw.has('roomba')) { const b = this.world.createRigidBody(R.RigidBodyDesc.kinematicPositionBased().setTranslation(0, 0.09, 0)); this.world.createCollider(R.ColliderDesc.cylinder(0.08, 0.32).setFriction(0.2).setCollisionGroups(0x80000fff | 0), b); this.vacuum = { b, x: 0, z: 0, a: 0, vx: 0, vz: 0, cd: 1 } }
+    if (this.tw.has('mines')) for (let i = 0; i < 7; i++) { const a = ((i + this.rnd() * 0.7) / 7) * 2 * PI, r = 0.7 + this.rnd() * 3.9; this.mines.push({ x: sin(a) * r, z: cos(a) * r, on: true }) }
+  }
+  /** Everything the room itself does to people. */
+  private room() {
+    if (!this.ripped && this.t > 0.3) { this.ripped = true; for (const f of this.f) { if (this.tw.has('leg')) this.cut(f, this.rnd() < 0.5 ? ULEG_R : ULEG_L); if (this.tw.has('arm')) this.cut(f, UARM_L) } }
+    const plain: Src = { fx: 'none', sharp: 0, mass: 5 }, up: V3 = [0, 1, 0]
+    if (this.tw.has('pit')) for (const f of this.f) for (let p = 0; p < f.b.length; p++) if (!f.gone[p]) { const c = this.pos(f, p), r = len(c[0], 0, c[2]); if (r > 0.3 && c[1] > -0.5) this.push(f, p, [(c[0] / r) * 6 * DT, 0, (c[2] / r) * 6 * DT]) }
+    const v = this.vacuum
+    if (v) {
+      let best = 1e9, tx = 0, tz = 0; for (const f of this.f) if (!f.dead) { const c = this.pos(f, PELVIS), d = len(c[0] - v.x, 0, c[2] - v.z); if (d < best) { best = d; tx = c[0]; tz = c[2] } }
+      const x = tx - v.x, z = tz - v.z, l = len(x, 0, z) || 1, flee = v.cd > 0.5 ? -0.8 : 1, k = 3.2 * DT; v.vx += ((x / l) * 3.1 * flee - v.vx) * k; v.vz += ((z / l) * 3.1 * flee - v.vz) * k; v.x += v.vx * DT; v.z += v.vz * DT; v.a += 14 * DT; v.cd -= DT
+      const r = len(v.x, 0, v.z), lim = RADIUS - 0.45; if (r > lim) { v.x *= lim / r; v.z *= lim / r; v.vx = -v.vx * 0.5; v.vz = -v.vz * 0.5 } v.b.setNextKinematicTranslation({ x: v.x, y: 0.09, z: v.z })
+      if (v.cd <= 0 && !this.over) for (const f of this.f) { if (f.dead) continue; const p = [LLEG_R, LLEG_L, ULEG_R, ULEG_L, PELVIS].find((q) => { if (!this.on(f, q)) return false; const c = this.pos(f, q); return c[1] < 0.55 && len(c[0] - v.x, 0, c[2] - v.z) < 0.55 }); if (p === undefined) continue; const c = this.pos(f, p), at: V3 = [c[0], Math.max(0.1, c[1] - 0.15), c[2]]; v.cd = 1.25; this.hurt(f, p, null, at, [(c[0] - v.x) * 1.5, 0.5, (c[2] - v.z) * 1.5], 8, 0.7, { fx: 'none', sharp: 0.75, mass: 2 }); break }
+    }
+    for (const m of this.mines) if (m.on && this.t > 1 && this.f.some((f) => !f.dead && f.b.some((_, p) => { if (f.gone[p] || p >= WEAPON) return false; const c = this.pos(f, p); return c[1] < 0.5 && len(c[0] - m.x, 0, c[2] - m.z) < 0.3 }))) { m.on = false; this.boom([m.x, 0.1, m.z], 1.5, 15) }
+    for (const s of this.spite) if (this.t >= s.t && s.t > 0) { s.t = 0; const f = this.f[s.i]; if (!f.gone[CHEST]) this.boom(this.pos(f, CHEST), 2.3, 17) }
+    const aim = (what: Falling['what'], wild: number) => { const l = this.f.filter((f) => !f.dead); if (this.over || !l.length) return; const c = this.pos(l[Math.floor(this.rnd() * l.length)], PELVIS), x = c[0] + (this.rnd() - 0.5) * wild, z = c[2] + (this.rnd() - 0.5) * wild; if (len(x, 0, z) > RADIUS - 0.4) return; this.falling.push({ what, x, z, t: 0, done: false }); this.ev.push({ k: 'warn', at: [x, 0, z] }) }
+    if (this.tw.has('anvils') && this.t > this.nextAnvil) { this.nextAnvil = this.t + 1.1 + this.rnd() * 0.9; aim('anvil', 1.3) }
+    if (this.tw.has('storm') && this.t > this.nextBolt) { this.nextBolt = this.t + 2 + this.rnd() * 1.2; aim('bolt', 0.7) }
+    for (const o of this.falling) {
+      o.t += DT; if (o.done || o.t < 0.8) continue
+      o.done = true; this.ev.push({ k: 'fall', what: o.what, at: [o.x, 0, o.z] }); if (this.over) continue
+      for (const f of this.f) { const c = this.pos(f, CHEST); if (f.dead || len(c[0] - o.x, 0, c[2] - o.z) > (o.what === 'anvil' ? 0.55 : 0.85)) continue; const p = this.on(f, HEAD) ? HEAD : CHEST; this.hurt(f, p, null, this.pos(f, p), up, o.what === 'anvil' ? 15 : 8, 0.5, o.what === 'anvil' ? plain : { fx: 'electric', sharp: 0, mass: 1 }) }
+    }
+    if (this.falling.length > 14) this.falling.shift()
+  }
+  private boom(at: V3, range: number, dmg: number) {
+    this.blast(at, null, 'explode'); if (this.over) return
+    for (const f of this.f) { const c = this.pos(f, PELVIS), x = c[0] - at[0], z = c[2] - at[2], l = len(x, 0, z) || 1; if (f.dead || l > range) continue; const legs = [LLEG_R, LLEG_L, ULEG_R, ULEG_L].filter((p) => this.on(f, p)), p = at[1] < 0.3 && legs.length ? legs[Math.floor(this.rnd() * legs.length)] : CHEST; this.hurt(f, p, null, this.pos(f, p), [(x / l) * 0.7, 0.8, (z / l) * 0.7], dmg * (1.2 - (l / range) * 0.5), 0.9, { fx: 'fire', sharp: 0.3, mass: 4 }) }
   }
   // ---- the pit ----
   private pit() {
-    for (const f of this.f) for (let p = 0; p < 12; p++) if (!f.gone[p]) {
-      const t = this.pos(f, p); if (t[1] > CHEW + (p === WEAPON ? 0.1 : 0)) continue
-      if (!f.dead && p !== WEAPON && this.on(f, p)) { this.die(f, f.lastBy, 'shredded', t); }
+    for (const f of this.f) for (let p = 0; p < f.b.length; p++) if (!f.gone[p]) {
+      const t = this.pos(f, p); if (t[1] > CHEW + (p >= WEAPON ? 0.1 : 0)) continue
+      if (!f.dead && p < WEAPON && this.on(f, p)) { this.die(f, f.lastBy, 'shredded', t); }
       this.ev.push({ k: 'chew', i: f.i, part: p, at: t }); this.remove(f, p)
       // The rollers grab whatever is still attached.
       for (let c = 0; c < 11; c++) if (!f.gone[c] && this.pos(f, c)[1] < 0.6 && len(this.pos(f, c)[0], 0, this.pos(f, c)[2]) > RADIUS - 0.2) this.push(f, c, [0, -3.5, 0])
@@ -330,7 +476,7 @@ export class Fight {
     const left = this.f.filter((f) => !f.dead)
     // Nobody waits forever: after 55 seconds everyone is bleeding.
     if (this.t > 55 && left.length > 1) for (const f of left) f.bleed = Math.max(f.bleed, 1)
-    if (left.length > 1) return
+    if (left.length > 1 || (left.length && this.spite.some((s) => s.t > 0))) return
     this.over = true; this.overAt = this.t
     // If the last two went down together, whoever died later wins.
     this.winner = left.length ? left[0].i : this.f.reduce((a, b) => (b.deadAt > a.deadAt ? b : a)).i

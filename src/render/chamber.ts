@@ -42,7 +42,7 @@ function patch(m: THREE.MeshStandardMaterial, uniforms: Record<string, THREE.IUn
 }
 export class Chamber {
   group = new THREE.Group(); floor = new Floor(); private rollers: THREE.InstancedMesh; private staff: THREE.Mesh[] = []; private spin = 0; busy = 0
-  spot: THREE.SpotLight; private glow: THREE.PointLight[] = []; private dust: THREE.Points; private lampMat: THREE.MeshBasicMaterial
+  spot: THREE.SpotLight; private glow: THREE.PointLight[] = []; private dust: THREE.Points; private lampMat: THREE.MeshBasicMaterial; private shaft: THREE.Mesh
   constructor() {
     const g = this.group, blood = { value: this.floor.rt.texture }
     const top = patch(new THREE.MeshStandardMaterial(), { blood }, `
@@ -81,7 +81,7 @@ export class Chamber {
     
     for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2 + 0.2, l = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.1, 0.06), new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.35, 0.12) })); l.position.set(Math.sin(a) * (WALL - 0.02), -0.6, Math.cos(a) * (WALL - 0.02)); l.rotation.y = a; g.add(l) }
     const ring = new THREE.Group(); for (const a of [0.2, 1.45, 2.7, 3.95, 5.2]) { const l = new THREE.PointLight('#ff4326', 7, 3.6, 1.7); l.position.set(Math.sin(a) * 7.2, -1.0, Math.cos(a) * 7.2); ring.add(l); this.glow.push(l) } g.add(ring)
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 5.4, 8, 48, 1, true).translate(0, 4, 0), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, vertexShader: 'varying vec3 n, v; varying float y; void main() { y = uv.y; vec4 p = modelViewMatrix * vec4(position, 1.); n = normalize(normalMatrix * normal); v = normalize(-p.xyz); gl_Position = projectionMatrix * p; }', fragmentShader: 'varying vec3 n, v; varying float y; void main() { float f = pow(abs(dot(normalize(n), normalize(v))), 1.6); gl_FragColor = vec4(vec3(1., .93, .8) * f * y * y * .085, 1.); }' })); g.add(beam)
+    const beam = this.shaft = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 5.4, 8, 48, 1, true).translate(0, 4, 0), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, vertexShader: 'varying vec3 n, v; varying float y; void main() { y = uv.y; vec4 p = modelViewMatrix * vec4(position, 1.); n = normalize(normalMatrix * normal); v = normalize(-p.xyz); gl_Position = projectionMatrix * p; }', fragmentShader: 'varying vec3 n, v; varying float y; void main() { float f = pow(abs(dot(normalize(n), normalize(v))), 1.6); gl_FragColor = vec4(vec3(1., .93, .8) * f * y * y * .085, 1.); }' })); g.add(beam)
     const d = new Float32Array(360 * 3); for (let i = 0; i < 360; i++) { const a = Math.random() * 7, r = Math.sqrt(Math.random()) * 5; d.set([Math.cos(a) * r, Math.random() * 7, Math.sin(a) * r], i * 3) }
     const dg = new THREE.BufferGeometry(); dg.setAttribute('position', new THREE.BufferAttribute(d, 3)); this.dust = new THREE.Points(dg, new THREE.PointsMaterial({ color: '#fff3dd', size: 0.018, transparent: true, opacity: 0.5, depthWrite: false })); g.add(this.dust); this.update(0, 0)
   }
@@ -92,6 +92,9 @@ export class Chamber {
     this.staff.forEach((s, i) => { s.position.y = -0.16 + Math.max(0, Math.sin(t * 7 + i * 2)) * 0.05 * Math.min(1, this.cheer); s.rotation.z = Math.sin(t * 0.7 + i * 1.7) * 0.03 }); this.cheer = Math.max(0, this.cheer - dt * 0.5); this.dust.rotation.y = t * 0.02; this.dust.position.y = Math.sin(t * 0.2) * 0.2
   }
   cheer = 0
+  private lamps: { l: THREE.Light; k: number }[] | null = null
+  /** Turns the house lights down. The red lights in the pit stay on. */
+  power(k: number) { if (!this.lamps) { this.lamps = []; this.group.traverse((o) => { if (o instanceof THREE.Light && !(o instanceof THREE.PointLight)) this.lamps!.push({ l: o, k: o.intensity }) }) } for (const o of this.lamps) o.l.intensity = o.k * k; this.lampMat.color.setRGB(2.6 * k, 2.5 * k, 2.2 * k); this.shaft.visible = k > 0.5 }
 }
 /** Soft boxes to reflect, so metal and wet blood shine. */
 export function reflections(r: THREE.WebGLRenderer) {

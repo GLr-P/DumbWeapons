@@ -41,12 +41,18 @@ export class Room extends DurableObject<Env> {
     this.sockets.clear(); if (this.timer) clearInterval(this.timer); this.timer = null; this.game = null
   }
 }
+/** The owner's PC gets a head start. If it isn't done after 8 seconds the cloud starts too, and the first good answer wins. */
 async function build(env: Env, text: string): Promise<unknown> {
+  const pc = local(env, text), first = await Promise.race([pc, new Promise<undefined>((r) => setTimeout(r, 8000))]); if (first) return first
+  if (first === null) return forge(env.AI, text)
+  return Promise.any([forge(env.AI, text), pc.then((o) => o ?? Promise.reject(new Error('off')))])
+}
+async function local(env: Env, text: string): Promise<unknown> {
   try {
     const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify(ask(text).messages) }))
     if (r.ok) { const o = read({ response: await r.text() }) as { parts?: unknown[] }; if (Array.isArray(o.parts) && o.parts.length > 1) return o }
   } catch (e) { console.warn('helper', String(e)) }
-  return forge(env.AI, text)
+  return null
 }
 /** The PC calls in and waits for work, so nothing on the home network has to be open. */
 export class Helper extends DurableObject<Env> {
@@ -61,7 +67,7 @@ export class Helper extends DurableObject<Env> {
     // It says hello every 20 seconds. No hello: the PC is asleep or off.
     if (!this.ws || Date.now() - this.heard > 50_000) return new Response('off', { status: 503 })
     const id = ++this.n, messages = JSON.parse(await req.text()) as unknown
-    const text = await new Promise<string | null>((done) => { const t = setTimeout(() => done(null), 14_000); this.jobs.set(id, (s) => { clearTimeout(t); done(s) }); try { this.ws!.send(JSON.stringify({ id, messages })) } catch { clearTimeout(t); done(null) } }); this.jobs.delete(id)
+    const text = await new Promise<string | null>((done) => { const t = setTimeout(() => done(null), 25_000); this.jobs.set(id, (s) => { clearTimeout(t); done(s) }); try { this.ws!.send(JSON.stringify({ id, messages })) } catch { clearTimeout(t); done(null) } }); this.jobs.delete(id)
     return text ? new Response(text) : new Response('no answer', { status: 503 })
   }
 }

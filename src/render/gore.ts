@@ -3,11 +3,12 @@ import * as THREE from 'three'
 import { RADIUS } from '../../shared/sim.ts'
 import { WALL, type Floor } from './chamber.ts'
 import { NOISE } from './stuff.ts'
+import { join } from './models.ts'
 const R = Math.random, D = 2600, C = 260, S = 900, W = 220
 const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color()
 export type V = { x: number; y: number; z: number }
 export interface Puff { c: string; hdr?: number; size: number; grow?: number; life: number; add?: boolean; vy?: number; spread?: number; speed?: number; drag?: number; g?: number }
-type Chunk = 'meat' | 'bone' | 'eye' | 'ice' | 'bit'
+export type Chunk = 'gear' | 'bolt' | 'cable' | 'ice' | 'bit'
 export class Gore {
   group = new THREE.Group(); calm = 1
   private d = new Float32Array(D * 9); private dn = 0; private drops: THREE.InstancedMesh
@@ -19,10 +20,11 @@ export class Gore {
   constructor(floor: Floor) {
     this.floor = floor
     this.drops = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshStandardMaterial({ roughness: 0.1, color: '#ffffff', emissive: '#300002', emissiveIntensity: 0.35 }), D); this.drops.setColorAt(0, col.set('#8a0410')); this.drops.castShadow = true
-    const meat = new THREE.DodecahedronGeometry(1, 1), p = meat.attributes.position; for (let i = 0; i < p.count; i++) { const k = 1 + 0.35 * Math.sin(p.getX(i) * 5 + 1) * Math.cos(p.getY(i) * 4) + 0.2 * Math.sin(p.getZ(i) * 7); p.setXYZ(i, p.getX(i) * k * 1.3, p.getY(i) * k * 0.8, p.getZ(i) * k) } meat.computeVertexNormals()
-    const eye = new THREE.SphereGeometry(1, 16, 12), ec: number[] = []; for (let i = 0; i < eye.attributes.position.count; i++) { const z = eye.attributes.position.getZ(i); ec.push(...(z > 0.86 ? [0.01, 0.01, 0.01] : z > 0.6 ? [0.12, 0.35, 0.6] : z < -0.6 ? [0.5, 0.02, 0.02] : [0.95, 0.93, 0.88])) } eye.setAttribute('color', new THREE.Float32BufferAttribute(ec, 3))
     const mk = (g: THREE.BufferGeometry, m: THREE.Material) => { const o = new THREE.InstancedMesh(g, m, C); o.castShadow = true; o.frustumCulled = false; o.count = 0; this.group.add(o); return o }
-    this.chunks = { meat: mk(meat, new THREE.MeshStandardMaterial({ color: '#7d0a12', roughness: 0.14 })), bone: mk(new THREE.CylinderGeometry(0.3, 0.42, 2.4, 6), new THREE.MeshStandardMaterial({ color: '#efe3c8', roughness: 0.45 })), eye: mk(eye, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.08 })), ice: mk(new THREE.OctahedronGeometry(1.2, 0), new THREE.MeshStandardMaterial({ color: '#bfe8ff', roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.75, flatShading: true })), bit: mk(new THREE.BoxGeometry(1.4, 0.5, 1), new THREE.MeshStandardMaterial({ color: '#8b8f92', metalness: 0.7, roughness: 0.4 })) }
+    // What robots are full of.
+    const teeth = Array.from({ length: 10 }, (_, i) => new THREE.BoxGeometry(0.36, 0.6, 0.5).translate(1.05, 0, 0).rotateY((i / 10) * Math.PI * 2)), steel = (c: string, r = 0.3) => new THREE.MeshStandardMaterial({ color: c, metalness: 0.9, roughness: r })
+    class Curl extends THREE.Curve<THREE.Vector3> { getPoint(t: number, o = new THREE.Vector3()) { return o.set(Math.sin(t * 5) * 0.9, (t - 0.5) * 3.4, Math.cos(t * 7) * 0.7) } }
+    this.chunks = { gear: mk(join([new THREE.CylinderGeometry(1, 1, 0.5, 18, 1, true), new THREE.RingGeometry(0.4, 1, 18).rotateX(-Math.PI / 2).translate(0, 0.25, 0), new THREE.RingGeometry(0.4, 1, 18).rotateX(Math.PI / 2).translate(0, -0.25, 0), new THREE.CylinderGeometry(0.4, 0.4, 0.5, 12, 1, true), ...teeth]), steel('#a8a298')), bolt: mk(join([new THREE.CylinderGeometry(0.35, 0.35, 2, 8), new THREE.CylinderGeometry(0.75, 0.75, 0.6, 6).translate(0, 1.1, 0)]), steel('#8f979d')), cable: mk(new THREE.TubeGeometry(new Curl(), 18, 0.24, 6), new THREE.MeshStandardMaterial({ color: '#c4202a', roughness: 0.4 })), ice: mk(new THREE.OctahedronGeometry(1.2, 0), new THREE.MeshStandardMaterial({ color: '#bfe8ff', roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.75, flatShading: true })), bit: mk(new THREE.BoxGeometry(1.6, 0.3, 1.1), steel('#7f858a', 0.4)) }
     const quad = new THREE.PlaneGeometry(1, 1); this.sa = new THREE.InstancedBufferAttribute(new Float32Array(S * 4), 4); this.sb = new THREE.InstancedBufferAttribute(new Float32Array(S * 4), 4); quad.setAttribute('a', this.sa); quad.setAttribute('b', this.sb)
     this.sprites = new THREE.InstancedMesh(quad, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, vertexShader: 'attribute vec4 a, b; varying vec4 c; varying vec2 u; varying float add, sd; void main() { c = vec4(b.rgb, abs(b.a)); add = step(b.a, 0.); u = position.xy * 2.; sd = fract(a.x * 7.3 + a.z * 3.1) * 40.; vec4 p = viewMatrix * vec4(a.xyz, 1.); p.xy += position.xy * a.w; gl_Position = projectionMatrix * p; }', fragmentShader: `varying vec4 c; varying vec2 u; varying float add, sd; ${NOISE} void main() { float r = length(u), n = n3(vec3(u * 2.2, sd)); float k = smoothstep(1., .1, r + (n - .5) * .9) * c.a; if (k < .004) discard; gl_FragColor = vec4(c.rgb * k, k * (1. - add)); }` }), S)
     const wg = new THREE.PlaneGeometry(1, 1); this.wi = new THREE.InstancedBufferAttribute(new Float32Array(W), 1); wg.setAttribute('sd', this.wi)
@@ -62,15 +64,15 @@ export class Gore {
       if (k === 1) col.setRGB(...this.tint); else if (k === 0) col.setRGB(0.3, 0.004, 0.008); else if (k === 2) col.setRGB(0.3, 0.75, 0.1); else col.setRGB(0.2, 0.55, 0.02); this.drops.setColorAt(n, col); n++
     }
     this.dn = this.drops.count = n; this.drops.instanceMatrix.needsUpdate = true; if (this.drops.instanceColor) this.drops.instanceColor.needsUpdate = true
-    const count: Record<Chunk, number> = { meat: 0, bone: 0, eye: 0, ice: 0, bit: 0 }
+    const count: Record<Chunk, number> = { gear: 0, bolt: 0, cable: 0, ice: 0, bit: 0 }
     this.c = this.c.filter((c) => c.p.y > -2.3 && !(c.k === 'ice' && c.t > 5))
     for (const c of this.c) {
       c.t += dt
       if (!c.rest) {
         c.v.y -= 14 * dt; c.p.addScaledVector(c.v, dt); q4.setFromAxisAngle(v1.copy(c.w).normalize(), c.w.length() * dt); c.q.premultiply(q4); const r = Math.hypot(c.p.x, c.p.z)
-        if (c.k === 'meat' && c.t < 1.2 && R() < dt * 26) this.drop(c.p, c.v.x * 0.4, c.v.y * 0.4, c.v.z * 0.4, 0.008 + R() * 0.012)
-        if (c.p.y < c.s * 0.7 && r < RADIUS && c.p.y > -0.5) { c.p.y = c.s * 0.7; if (c.k === 'meat' || c.k === 'eye') this.floor.splat(c.p.x, c.p.z, c.s * (3.5 + R() * 4), 0.5, false, c.v.x, c.v.z); c.v.y *= c.k === 'eye' ? -0.55 : -0.32; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.5); if (c.v.length() < 0.5) c.rest = true }
-        if (r > WALL - c.s) { const k = (WALL - c.s) / r; c.p.x *= k; c.p.z *= k; if (c.k === 'meat' && Math.hypot(c.v.x, c.v.z) > 1.5) this.stain(c.p.x, c.p.y, c.p.z, c.s * 9); c.v.x *= -0.25; c.v.z *= -0.25 }
+        if (c.k !== 'ice' && c.k !== 'bit' && c.t < 1.2 && R() < dt * 20) this.drop(c.p, c.v.x * 0.4, c.v.y * 0.4, c.v.z * 0.4, 0.008 + R() * 0.012)
+        if (c.p.y < c.s * 0.7 && r < RADIUS && c.p.y > -0.5) { c.p.y = c.s * 0.7; if (c.k === 'gear' || c.k === 'cable') this.floor.splat(c.p.x, c.p.z, c.s * (3.5 + R() * 4), 0.5, false, c.v.x, c.v.z); c.v.y *= c.k === 'gear' ? -0.45 : -0.32; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.5); if (c.v.length() < 0.5) c.rest = true }
+        if (r > WALL - c.s) { const k = (WALL - c.s) / r; c.p.x *= k; c.p.z *= k; if (c.k === 'gear' && Math.hypot(c.v.x, c.v.z) > 1.5) this.stain(c.p.x, c.p.y, c.p.z, c.s * 9); c.v.x *= -0.25; c.v.z *= -0.25 }
       }
       const s = c.k === 'ice' ? c.s * Math.min(1, 5 - c.t) : c.s; m4.compose(c.p, c.q, v1.setScalar(Math.max(0.001, s))); this.chunks[c.k].setMatrixAt(count[c.k]++, m4)
     }
