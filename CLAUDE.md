@@ -4,7 +4,7 @@
 
 ## Commands
 - `npm run dev`: build, then `wrangler dev` on port 5199 (needs the wrangler login for the AI). `npm test`, `npm run typecheck`, `npm run ship` (build, tests, deploy; a deploy restarts all rooms).
-- `node scripts/e2e.mjs [address] ["idea 1"] ["idea 2"]`: two players in real Chrome, compares both screens, fails on console errors.
+- `node scripts/e2e.mjs [address] ["idea 1"] ["idea 2"]`: PC, phone and TV screen in real Chrome, compares all three, fails on console errors. Takes 1 to 3 minutes; cutting it off early looks like a page crash (0xc0000005), which cost hours once.
 - `node scripts/fights.mjs [fights] [players]`: fight length, wins per weapon, ways to die, without drawing. Run after changing numbers in `sim.ts` or `weapon.ts`.
 - `node scripts/look.mjs name 0,10 seed 2,die,+0.5 [phone]`: pictures of a fight with preset weapons (needs `npx vite preview --port 4199`). `scripts/sheet.mjs` puts pictures side by side. `scripts/pictures.mjs` remakes the icon and link card.
 - `node scripts/fights.mjs 1 2 each`: how long fights last with each twist. `node scripts/leak.mjs`: many fights in one page, shows if anything is left behind. `look.mjs name 0,1,2,3 150 show`: robots with their loadout; its last argument takes twists (`- roomba,dark`).

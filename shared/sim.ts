@@ -440,6 +440,7 @@ export class Fight {
     if (fx === 'explode' || fx === 'loud') this.blast(at, by, fx)
     if (f.dead) { if (!f.gone[part] && f.j[part] && part && sharp > 0.4) this.cut(f, part); return }
     // Arms and legs come off long before the robot gives up.
+    if (this.over) return
     if (by) f.lastBy = by.i; f.hp -= dmg * (part >= UARM_R ? 0.3 : part === HEAD ? 0.55 : 0.5); f.limb[part] -= dmg * (1 + sharp * 1.7)
     f.up = Math.max(0.05, f.up - (dmg / 48 + kick * 0.06) * TEMPER[f.w.temper].shaky); if (kick > 3.4 / TEMPER[f.w.temper].shaky || dmg > 16 / TEMPER[f.w.temper].shaky || f.up < 0.3) f.down = 0.35 + this.rnd() * 0.5 + (fx === 'bounce' ? 0.2 : 0)
     if (f.down > 0 || dmg > 12) { f.atk = null; f.cd = Math.max(f.cd, 0.25) }
@@ -538,7 +539,7 @@ export class Fight {
     // Nobody waits forever: after 75 seconds everyone is bleeding.
     if (this.t > 75 && left.length > 1) for (const f of left) f.bleed = Math.max(f.bleed, 1)
     if (left.length > 1 || (left.length && this.spite.some((s) => s.t > 0))) return
-    this.over = true; this.overAt = this.t
+    this.over = true; this.overAt = this.t; for (const f of this.f) f.burn = f.poison = f.swarm = f.bleed = 0
     // If the last two went down together, whoever died later wins.
     this.winner = left.length ? left[0].i : this.f.reduce((a, b) => (b.deadAt > a.deadAt ? b : a)).i
   }
