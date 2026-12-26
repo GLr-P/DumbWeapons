@@ -1,0 +1,73 @@
+// Cloudflare side: the pages, one Durable Object per room, and one that keeps the line to the owner's PC, whose graphics card answers faster than the cloud.
+import { DurableObject } from 'cloudflare:workers'
+import { Game } from './game.ts'
+import { forge, read, ask, type Ai } from './ai.ts'
+import type { ToClient, ToServer } from '../shared/net.ts'
+type Space = { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Request): Promise<Response> } }
+interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string }
+const IDLE = 30 * 60_000
+export class Room extends DurableObject<Env> {
+  game: Game | null = null; sockets = new Map<string, WebSocket>(); touched = 0; timer: ReturnType<typeof setInterval> | null = null
+  async fetch(req: Request): Promise<Response> {
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a websocket', { status: 426 })
+    const code = new URL(req.url).pathname.slice(4), [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept()
+    const env = this.env as Env
+    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text)))
+    this.touched = Date.now(); this.timer ??= setInterval(() => this.tick(), 1000); let me = '', n = 0, since = Date.now()
+    ws.addEventListener('message', (e) => {
+      if (typeof e.data !== 'string' || e.data.length > 1000) return
+      if (Date.now() - since > 1000) { since = Date.now(); n = 0 } if (++n > 20) return
+      let m: ToServer; try { m = JSON.parse(e.data) } catch { return } if (!m || typeof m !== 'object') return
+      if (m.t === 'ping') return this.raw(ws, { t: 'pong' })
+      this.touched = Date.now(); const g = this.game; if (!g) return
+      if (m.t === 'join') {
+        if (me || typeof m.token !== 'string' || m.token.length < 8 || m.token.length > 60) return
+        const old = this.sockets.get(m.token); this.sockets.set(m.token, ws); const why = g.join(m.token, m.name)
+        if (why) { this.sockets.delete(m.token); this.raw(ws, { t: 'no', why }); ws.close(4000, why); return }
+        me = m.token; if (old && old !== ws) { this.raw(old, { t: 'no', why: 'elsewhere' }); try { old.close(4002, 'elsewhere') } catch { /* gone */ } } return
+      }
+      if (!me || this.sockets.get(me) !== ws) return
+      if (m.t === 'leave') { this.gone(me, ws, true); try { ws.close(1000) } catch { /* gone */ } return }
+      g.handle(me, m)
+    })
+    const bye = () => { if (me) this.gone(me, ws, false) }; ws.addEventListener('close', bye); ws.addEventListener('error', bye)
+    return new Response(null, { status: 101, webSocket: client } as ResponseInit)
+  }
+  raw(ws: WebSocket, m: ToClient) { try { ws.send(JSON.stringify(m)) } catch { /* closing */ } }
+  gone(t: string, ws: WebSocket, forGood: boolean) { if (this.sockets.get(t) !== ws) return; this.sockets.delete(t); this.game?.leave(t, forGood) }
+  tick() {
+    this.game?.tick(); if (this.sockets.size ? Date.now() - this.touched < IDLE : Date.now() - this.touched < 120_000) return
+    for (const ws of this.sockets.values()) { this.raw(ws, { t: 'no', why: 'idle' }); try { ws.close(4001, 'idle') } catch { /* gone */ } }
+    this.sockets.clear(); if (this.timer) clearInterval(this.timer); this.timer = null; this.game = null
+  }
+}
+async function build(env: Env, text: string): Promise<unknown> {
+  try {
+    const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify(ask(text).messages) }))
+    if (r.ok) { const o = read({ response: await r.text() }) as { parts?: unknown[] }; if (Array.isArray(o.parts) && o.parts.length > 1) return o }
+  } catch (e) { console.warn('helper', String(e)) }
+  return forge(env.AI, text)
+}
+/** The PC calls in and waits for work, so nothing on the home network has to be open. */
+export class Helper extends DurableObject<Env> {
+  ws: WebSocket | null = null; heard = 0; n = 0; jobs = new Map<number, (s: string | null) => void>()
+  async fetch(req: Request): Promise<Response> {
+    if (req.headers.get('Upgrade') === 'websocket') {
+      const [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept(); try { this.ws?.close(4002, 'replaced') } catch { /* gone */ } this.ws = ws; this.heard = Date.now()
+      ws.addEventListener('message', (e) => { this.heard = Date.now(); if (typeof e.data !== 'string' || e.data.length > 40_000) return; try { const m = JSON.parse(e.data) as { id?: number; text?: string }; if (typeof m.id === 'number') this.jobs.get(m.id)?.(typeof m.text === 'string' && m.text ? m.text : null) } catch { /* not ours */ } })
+      const bye = () => { if (this.ws !== ws) return; this.ws = null; for (const f of this.jobs.values()) f(null) }; ws.addEventListener('close', bye); ws.addEventListener('error', bye)
+      return new Response(null, { status: 101, webSocket: client } as ResponseInit)
+    }
+    // It says hello every 20 seconds. No hello: the PC is asleep or off.
+    if (!this.ws || Date.now() - this.heard > 50_000) return new Response('off', { status: 503 })
+    const id = ++this.n, messages = JSON.parse(await req.text()) as unknown
+    const text = await new Promise<string | null>((done) => { const t = setTimeout(() => done(null), 14_000); this.jobs.set(id, (s) => { clearTimeout(t); done(s) }); try { this.ws!.send(JSON.stringify({ id, messages })) } catch { clearTimeout(t); done(null) } }); this.jobs.delete(id)
+    return text ? new Response(text) : new Response('no answer', { status: 503 })
+  }
+}
+export default { async fetch(req: Request, env: Env): Promise<Response> {
+  const u = new URL(req.url)
+  if (u.pathname.startsWith('/ws/')) { const code = u.pathname.slice(4); if (!/^[A-Z]{4}$/.test(code)) return new Response('Bad room', { status: 400 }); const from = req.headers.get('Origin'); if (from && new URL(from).host !== u.host) return new Response('No', { status: 403 }); return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(req) }
+  if (u.pathname === '/helper') { if (!env.HELPER_KEY || req.headers.get('Authorization') !== `Bearer ${env.HELPER_KEY}`) return new Response('No', { status: 403 }); return env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(req) }
+  return env.ASSETS.fetch(req)
+} }

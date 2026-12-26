@@ -1,0 +1,15 @@
+// Pictures of fights at chosen moments: node scripts/look.mjs [name] [presets like 0,10] [seed] [seconds,...] [phone]   Needs: npx vite preview --port 4199. Into shots/.
+import { chromium } from 'playwright-core'
+import fs from 'node:fs'
+fs.mkdirSync('shots', { recursive: true })
+const [name = 'a', ids = '0,10', seed = '5', secs = '0.8,2.5,5,8', phone] = process.argv.slice(2)
+const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] }), p = await b.newPage({ viewport: phone ? { width: 390, height: 780 } : { width: 1280, height: 720 } })
+p.on('pageerror', (e) => console.log('ERR', e.message)); p.on('console', (m) => ['error', 'warning'].includes(m.type()) && console.log(m.type(), m.text().slice(0, 600)))
+await p.goto('http://localhost:4199/?lab'); await p.waitForFunction(() => window.view, null, { timeout: 20000 }); await p.addStyleTag({ content: '#app{display:none}' })
+if (secs === 'show') for (const i of ids.split(',')) { await p.evaluate((i) => { window.hold = true; const v = window.view; v.show(window.clean(window.PRESETS[i], 'x')); for (let k = 0; k < 55; k++) v.frame(1 / 60) }, +i); await p.screenshot({ path: `shots/show${i}.png` }) }
+else {
+  await p.evaluate(([ids, seed]) => { window.hold = true; const v = window.view; v.quiet = true; window.log = []; v.onKill = (i, by, how) => window.log.push(`${v.fight.t.toFixed(1)}s ${i} ${how}`); v.start(ids.map((i) => window.clean(window.PRESETS[i], 'x')), ids.map((_, i) => i), seed) }, [ids.split(',').map(Number), +seed])
+  for (const s of secs.split(',')) { await p.evaluate((s) => { const v = window.view; for (let i = 0; i < 3000 && (s === 'die' ? !v.fight.f.some((f) => f.dead) : s.startsWith('+') ? i < +s * 60 : v.fight.t < +s); i++) v.frame(1 / 60) }, s); await p.screenshot({ path: `shots/${name}-${s}.png` }) }
+  console.log(await p.evaluate(() => JSON.stringify({ log: window.log, t: window.view.fight.t, info: window.view.info })))
+}
+await b.close()

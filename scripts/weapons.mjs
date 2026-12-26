@@ -1,0 +1,7 @@
+// Pictures of what the AI makes: node scripts/weapons.mjs "idea" "idea"...   Needs the lab (scripts/lab) on 5200 and vite preview on 4199. Into shots/ai*.png.
+import { chromium } from 'playwright-core'
+const q = process.argv.slice(2), b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] })
+const ph = await b.newPage({ viewport: { width: 390, height: 760 } }); await ph.goto('http://localhost:4199/'); await ph.waitForTimeout(3500); await ph.screenshot({ path: 'shots/phone-home.png' }); await ph.close()
+const p = await b.newPage({ viewport: { width: 760, height: 560 } }); await p.goto('http://localhost:4199/?lab'); await p.waitForFunction(() => window.view)
+const all = await Promise.all(q.map((t) => fetch(`http://localhost:5200/?m=@cf/google/gemma-4-26b-a4b-it&q=${encodeURIComponent(t)}`, { signal: AbortSignal.timeout(45000) }).then((r) => r.json()).catch((e) => ({ err: String(e) }))))
+for (const [i, r] of all.entries()) { console.log(q[i], '|', r.ms, 'ms |', r.err || `${r.out.name} — ${r.out.line} (${r.out.kill}) ${r.out.style}/${r.out.effect} ${r.out.parts.length} parts`); if (r.out) { await p.evaluate(([o, t]) => { window.hold = true; document.getElementById('app').innerHTML = `<b style="position:absolute;left:12px;top:8px;font-size:26px">${t}</b>`; const v = window.view; v.show(window.clean(o, t)); for (let k = 0; k < 45; k++) v.frame(1 / 60) }, [r.out, q[i]]); await p.screenshot({ path: `shots/ai${i}.png` }) } } await b.close()

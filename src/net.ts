@@ -1,0 +1,19 @@
+import type { ToClient, ToServer } from '../shared/net.ts'
+const get = (k: string) => { try { return localStorage.getItem(k) } catch { return null } }, set = (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* private mode */ } }
+/** Per tab, so two tabs on one PC are two players, but a reload keeps your seat. */
+function token() { try { let t = sessionStorage.getItem('dumb.token'); if (!t) { t = crypto.randomUUID(); sessionStorage.setItem('dumb.token', t) } return t } catch { return (fallback ??= Math.random().toString(36).slice(2) + Date.now().toString(36)) } }
+let fallback: string | null = null
+export const myName = () => get('dumb.name') ?? '', saveName = (n: string) => set('dumb.name', n)
+export const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), (n) => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[n % 24]).join('')
+export class Link {
+  private ws: WebSocket | null = null; private closed = false; private tries = 0; private beat: ReturnType<typeof setInterval>; private code: string; private name: string; private on: (m: ToClient) => void; private lost: (l: boolean) => void
+  constructor(code: string, name: string, on: (m: ToClient) => void, lost: (l: boolean) => void) { this.code = code; this.name = name; this.on = on; this.lost = lost; this.open(); this.beat = setInterval(() => this.send({ t: 'ping' }), 20_000) }
+  private open() {
+    const ws = (this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/${this.code}`))
+    ws.onopen = () => { this.tries = 0; this.lost(false); this.send({ t: 'join', token: token(), name: this.name }) }
+    ws.onmessage = (e) => { const m = JSON.parse(e.data) as ToClient; if (m.t === 'no') this.closed = true; this.on(m) }
+    ws.onclose = () => { if (this.closed || this.ws !== ws) return; this.lost(true); if (++this.tries > 12) { this.closed = true; this.on({ t: 'no', why: 'lost' }); return } setTimeout(() => !this.closed && this.open(), Math.min(4000, 400 * this.tries)) }
+  }
+  send(m: ToServer) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)) }
+  leave() { this.send({ t: 'leave' }); this.closed = true; clearInterval(this.beat); this.ws?.close() }
+}

@@ -1,0 +1,7 @@
+# Only for trying AI models by hand: npx wrangler dev -c scripts/lab/wrangler.toml --port 5200. Never deployed.
+name = "dumbweapons-lab"
+main = "worker.ts"
+compatibility_date = "2026-10-01"
+[ai]
+binding = "AI"
+remote = true

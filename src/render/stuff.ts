@@ -1,0 +1,44 @@
+// The one material everything solid uses: a base look (metal, wood, fur...) plus blood, burns and frost that can be added while it moves.
+import * as THREE from 'three'
+import type { Mat } from '../../shared/weapon.ts'
+export const NOISE = `
+float h3(vec3 p) { p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float n3(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f); return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y), mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z); }
+`
+const WOUNDS = 7
+export interface Stuff extends THREE.MeshStandardMaterial { u: { wounds: { value: THREE.Vector4[] }; gore: { value: number }; char: { value: number }; frost: { value: number }; flash: { value: number } }; next: number }
+const KIND: Record<Mat | 'skin', number> = { metal: 0, wood: 1, plastic: 2, rubber: 3, glass: 4, stone: 5, flesh: 6, glow: 7, fur: 8, gold: 9, skin: 10 }
+const LOOK: Record<Mat | 'skin', [number, number]> = { metal: [0.92, 0.3], wood: [0, 0.62], plastic: [0, 0.28], rubber: [0, 0.75], glass: [0.1, 0.04], stone: [0, 0.9], flesh: [0, 0.38], glow: [0, 0.5], fur: [0, 0.95], gold: [1, 0.2], skin: [0, 0.42] }
+export function stuff(color: string, mat: Mat | 'skin'): Stuff {
+  const m = new THREE.MeshStandardMaterial({ color, metalness: LOOK[mat][0], roughness: LOOK[mat][1] }) as Stuff
+  if (mat === 'glow') { m.emissive.set(color); m.emissiveIntensity = 2.6 }
+  if (mat === 'glass') { m.transparent = true; m.opacity = 0.72 }
+  m.next = 0
+  m.u = { wounds: { value: Array.from({ length: WOUNDS }, () => new THREE.Vector4(0, 0, 0, 0)) }, gore: { value: 0 }, char: { value: 0 }, frost: { value: 0 }, flash: { value: 0 } }
+  const kind = { value: KIND[mat] }
+  m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, m.u, { kind })
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvP = position;')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vP; uniform vec4 wounds[${WOUNDS}]; uniform float gore, char, frost, flash; uniform int kind; float wet;` + NOISE)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      float na = n3(vP * 9.), nb = n3(vP * 34. + 7.), rough2 = 0.; wet = 0.;
+      if (kind == 1) { float g = n3(vec3(vP.x * 60., vP.y * 5., vP.z * 60.)); diffuseColor.rgb *= .66 + .5 * g; }
+      else if (kind == 5) { diffuseColor.rgb *= .62 + .6 * nb * .6 + .25 * na; }
+      else if (kind == 8) { float g = n3(vec3(vP.x * 130., vP.y * 26., vP.z * 130.)); diffuseColor.rgb *= .55 + .7 * g; }
+      else if (kind == 6) { diffuseColor.rgb *= .8 + .35 * na; rough2 = nb * .25; }
+      else if (kind == 0 || kind == 9) { rough2 = n3(vec3(vP.x * 70., vP.y * 9., vP.z * 70.)) * .22; diffuseColor.rgb *= .9 + .12 * na; }
+      else if (kind != 7) { rough2 = nb * .08; }
+      float bl = smoothstep(.62, .5, 1. - gore * .62 + (na - .5) * .75 + (nb - .5) * .2) * step(.01, gore);
+      for (int i = 0; i < ${WOUNDS}; i++) { vec4 w = wounds[i]; if (w.w <= 0.) continue; vec3 q = vP - w.xyz; if (q.y < 0.) q.y *= .42; float d = length(q) + (na - .5) * w.w * 1.1 + (nb - .5) * w.w * .5; bl = max(bl, 1. - smoothstep(w.w * .75, w.w * .92, d)); }
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.018, .014, .012) + nb * .03, clamp(char * 1.6 - na * .8, 0., 1.) * .95);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.62, .82, .95) + nb * .2, clamp(frost * 1.5 - na * .6, 0., 1.) * .85);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.30, .004, .008) * (.55 + .8 * na), bl); wet = bl; diffuseColor.a = max(diffuseColor.a, bl);`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness + rough2, .13, wet);')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = metalness * (1. - wet);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= 1. - wet; totalEmissiveRadiance += vec3(1., .85, .8) * flash; totalEmissiveRadiance += vec3(1., .22, .02) * smoothstep(.55, .9, n3(vP * 22.)) * char * 1.2;')
+  }
+  m.customProgramCacheKey = () => 'stuff'
+  return m
+}
+/** Leaves a bleeding patch at a point given in the piece's own space. */
+export function wound(m: Stuff, p: THREE.Vector3, r: number) { m.u.wounds.value[m.next % WOUNDS].set(p.x, p.y, p.z, r); m.next++ }
