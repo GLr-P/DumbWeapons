@@ -518,12 +518,12 @@ export class Fight {
       const t = this.pos(f, p); if (t[1] > CHEW + (p >= WEAPON ? 0.1 : 0)) continue
       if (!f.dead && this.on(f, p)) {
         if (f.spat > 0) continue
-        // It eats one arm or leg and throws the rest back. Without any left, that was it.
-        const limbs = [LLEG_R, LLEG_L, FARM_L, ULEG_R, ULEG_L, UARM_L, FARM_R, UARM_R].filter((q) => this.on(f, q)), q = p >= UARM_R && p < WEAPON ? p : limbs[0]; f.hp -= 9
-        if (q !== undefined && f.hp > 0) {
-          const c = this.pos(f, q); this.cut(f, q); for (let k = 0; k < 11; k++) if (!this.on(f, k) && !f.gone[k] && (k === q || PARENT[k] === q)) { this.ev.push({ k: 'chew', i: f.i, part: k, at: this.pos(f, k) }); this.remove(f, k) }
+        // It eats one arm or leg and throws the rest back. Without any left, that was it. The winner is only thrown back.
+        const limbs = [LLEG_R, LLEG_L, FARM_L, ULEG_R, ULEG_L, UARM_L, FARM_R, UARM_R].filter((q) => this.on(f, q)), q = p >= UARM_R && p < WEAPON ? p : limbs[0]; if (!this.over) f.hp -= 9
+        if (this.over || (q !== undefined && f.hp > 0)) {
+          const c = this.pos(f, q ?? p); if (!this.over && q !== undefined) { this.cut(f, q); f.bleed += 1 } for (let k = 0; k < 11; k++) if (!this.on(f, k) && !f.gone[k] && (k === q || PARENT[k] === q)) { this.ev.push({ k: 'chew', i: f.i, part: k, at: this.pos(f, k) }); this.remove(f, k) }
           const r = len(c[0], 0, c[2]) || 1; for (let k = 0; k < f.b.length; k++) if (this.on(f, k)) f.b[k].setLinvel({ x: (-c[0] / r) * 0.8, y: 10.6, z: (-c[2] / r) * 0.8 }, true)
-          f.spat = 1.5; f.down = 1.1; f.up = 0.05; f.atk = null; f.bleed += 1; continue
+          f.spat = 1.5; f.down = 1.1; f.up = 0.05; f.atk = null; continue
         }
         this.die(f, f.lastBy, 'shredded', t)
       }

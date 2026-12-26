@@ -55,3 +55,8 @@ test('a big screen sees the match, takes no seat, and never keeps a room busy', 
   g.handle('tvtvtvtv', { t: 'done', round: 1, winner: 1 }); expect(g.phase).toBe('fight'); pass(10_000); expect(last.tvtvtvtv.winner).toBe(1)
   g.leave('aaaaaaaa', false); g.leave('bbbbbbbb', false); pass(1000); pass(95_000); expect(last.tvtvtvtv.phase).toBe('lobby'); expect(g.join('cccccccc', 'New')).toBe(null); g.leave('tvtvtvtv', true); expect(g.watchers.size).toBe(0)
 })
+test('the winner loses nothing after the fight, not even in the shredder', () => {
+  const w = PRESETS.map((p) => clean(p, p.name)), f = new Fight([w[13], w[12]], 410, ['pit']); while (!f.over && f.t < 150) f.step()
+  const hp = f.f.map((x) => x.hp), gone = f.f[f.winner].gone.join(); let fell = false; for (let i = 0; i < 720; i++) { f.step(); fell ||= f.f[f.winner].spat > 0 }
+  expect(fell).toBe(true); expect(f.f.map((x) => x.hp)).toEqual(hp); expect(f.f[f.winner].gone.join()).toBe(gone); f.free()
+}, 60_000)
