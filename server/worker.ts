@@ -1,7 +1,7 @@
 // Cloudflare side: the pages, one Durable Object per room, and one that keeps the line to the owner's PC, whose graphics card answers faster than the cloud.
 import { DurableObject } from 'cloudflare:workers'
 import { Game } from './game.ts'
-import { forge, read, ask, usable, type Ai } from './ai.ts'
+import { forge, create, type Ai } from './ai.ts'
 import type { ToClient, ToServer } from '../shared/net.ts'
 type Space = { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Request): Promise<Response> } }
 interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string }
@@ -44,13 +44,13 @@ export class Room extends DurableObject<Env> {
 /** The owner's PC answers in 2 to 5 seconds and costs nothing, so it goes first. The cloud has a small free amount per day: only when the PC is off, wrong or slow. */
 async function build(env: Env, text: string): Promise<unknown> {
   const pc = local(env, text).then((o) => o ?? Promise.reject(new Error('off'))); pc.catch(() => 0)
-  const first = await Promise.race([pc.catch(() => null), new Promise<null>((r) => setTimeout(r, 14_000, null))])
+  const first = await Promise.race([pc.catch(() => null), new Promise<null>((r) => setTimeout(r, 20_000, null))])
   return first ?? Promise.any([pc, forge(env.AI, text)])
 }
 async function local(env: Env, text: string): Promise<unknown> {
   try {
-    const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify(ask(text, true).messages) }))
-    if (r.ok) { const o = read({ response: await r.text() }); if (usable(o)) return o }
+    const run = async (q: { messages: unknown }) => { const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify(q.messages) })); if (!r.ok) throw new Error(await r.text()); return { response: await r.text() } }
+    return await create(text, run)
   } catch (e) { console.warn('helper', String(e)) }
   return null
 }

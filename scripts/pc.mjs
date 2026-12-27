@@ -1,9 +1,9 @@
 // Pictures of what the owner's PC makes, free and without limit: node --experimental-strip-types scripts/pc.mjs "idea" "idea"...   Needs vite preview on 4199. Into shots/<TAG>*.png. FROM=file.json shows saved answers again.
 import { chromium } from 'playwright-core'
 import fs from 'node:fs'
-import { ask, read } from '../server/ai.ts'
+import { create } from '../server/ai.ts'
 const K = fs.readFileSync('../../../Sync/Dumb Weapons AI/key.txt', 'utf8').trim(), TAG = process.env.TAG ?? 'pc', all = process.env.FROM ? JSON.parse(fs.readFileSync(process.env.FROM, 'utf8')) : []
-if (!all.length) for (const q of process.argv.slice(2)) { const t = Date.now(); try { const r = await fetch('https://dumbweapons.nanotechservices.workers.dev/helper', { method: 'POST', headers: { Authorization: 'Bearer ' + K }, body: JSON.stringify(ask(q, !process.env.BIG).messages) }); all.push({ q, ms: Date.now() - t, out: read({ response: await r.text() }) }) } catch (e) { all.push({ q, ms: Date.now() - t, err: String(e) }) } }
+if (!all.length) for (const q of process.argv.slice(2)) { const t = Date.now(); try { const run = async (m) => { const r = await fetch('https://dumbweapons.nanotechservices.workers.dev/helper', { method: 'POST', headers: { Authorization: 'Bearer ' + K }, body: JSON.stringify(m.messages) }); return { response: await r.text() } }; all.push({ q, out: await create(q, run), ms: Date.now() - t }) } catch (e) { all.push({ q, ms: Date.now() - t, err: String(e) }) } }
 fs.writeFileSync(`shots/${TAG}.json`, JSON.stringify(all))
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] }), p = await b.newPage({ viewport: { width: 640, height: 520 } })
 p.on('pageerror', (e) => console.log('ERR', e.message)); await p.goto('http://localhost:4199/?lab'); await p.waitForFunction(() => window.view)

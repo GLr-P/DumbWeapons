@@ -273,7 +273,7 @@ export class View {
   private wide(dt: number, f: Fight | null) {
     const base = this.camera.aspect < 0.8 ? 54 : 40; let need = base
     if (f && !f.over) { const c = this.camera; c.updateMatrixWorld(); for (const g of f.f) { if (g.dead || g.gone[CHEST]) continue; a3b.fromArray(this.b[g.i].now, CHEST * 7).applyMatrix4(c.matrixWorldInverse); const d = Math.max(1, -a3b.z), t = Math.max((Math.abs(a3b.x) + 0.6) / d / c.aspect, (Math.abs(a3b.y) + 0.9) / d); need = Math.max(need, Math.atan(t * 1.08) * 114.6) } }
-    need = Math.min(base + 34, need); const was = this.camera.fov, to = was + (need - was) * Math.min(1, dt * (need > was ? 14 : 1.2)); if (Math.abs(to - was) > 0.01) { this.camera.fov = to; this.camera.updateProjectionMatrix() }
+    need = Math.min(base + (this.camera.aspect < 0.8 ? 50 : 34), need); const was = this.camera.fov, to = was + (need - was) * Math.min(1, dt * (need > was ? 14 : 1.2)); if (Math.abs(to - was) > 0.01) { this.camera.fov = to; this.camera.updateProjectionMatrix() }
   }
   /** For the tests and for tuning. */
   get info() { return { calls: this.r.info.render.calls, tris: this.r.info.render.triangles, radius: RADIUS } }
