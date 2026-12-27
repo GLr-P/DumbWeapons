@@ -19,7 +19,7 @@
 - `shared/places.ts`: 8 places (size, gravity, grip, room or platform), drawn in `src/render/places.ts`; hazards in `sim.ts` (`hazards`). `shared/look.ts`: a player's robot (head, body, face, finish, colors, dance), chosen in `src/builder.tsx`, saved on the device.
 - Phases: lobby, pick (vote on 5 twists), type, forge, fight, over. One twist per round, the next one replaces it.
 - `src/tv.tsx`: the big screen, `/?tv` or `/?tv=CODE`. It joins as a watcher (`watch` in `game.ts`): no seat, sees every state. While it has sound, the game window in the same browser is silent and draws less (BroadcastChannel).
-- `server/ai.ts`: prompt and models (Qwen first, 16 answers per room, then Gemma). `game.ts`: room logic, tested without Cloudflare. `worker.ts`: Cloudflare side, plus `Helper`, the line to the owner's PC.
+- `server/ai.ts`: prompt and models (Qwen first, 8 answers per room, then Gemma; about 440 and 60 neurons each). `game.ts`: room logic, tested without Cloudflare. `worker.ts`: Cloudflare side, plus `Helper`, the line to the owner's PC.
 - `helper/`: runs on a PC with a good graphics card. Connects out to `/helper` with a key, answers through Ollama. If it is off, slow or wrong, the cloud model answers.
 - `src/render/`: `view.ts` (events to gore, slow motion, camera), `models.ts` (shapes), `robot.ts` (robots from a `Look`, armor plates, faces), `spells.ts` (runes, black holes, beams), `props.ts` (vacuum, mines, anvils, furniture, balls, saws), `stuff.ts` (one material: blood, burns, frost), `gore.ts`, `chamber.ts` (arena: `paint()` draws the platform and barrier surfaces once into textures, `mirror()` the floor's shine), `post.ts` (glow, automatic detail).
 

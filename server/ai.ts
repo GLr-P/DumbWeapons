@@ -1,7 +1,7 @@
 // Asks the AI to turn a few typed words into a weapon. Free on Cloudflare up to a daily amount; when that runs out, the caller falls back to the ready-made ones.
 import { ANIMALS, BACKS, BASES, HATS, SHIELDS, THINGS } from '../shared/kit.ts'
 import { EFFECTS, MATS, MOVES, PIECES, SHAPES, SPELLS } from '../shared/weapon.ts'
-/** The first has the best ideas but uses about six times as much of the free daily amount, so a room gets a limited number of those. */
+/** The first has the best ideas but uses about seven times as much (440 of 10,000 neurons per answer) of the free daily amount, so a room gets a limited number of those. */
 export const BEST = '@cf/qwen/qwen3.8-27b', MODEL = '@cf/google/gemma-4-26b-a4b-it'
 export interface Ai { run(model: string, input: unknown): Promise<unknown> }
 const list = (o: object) => Object.keys(o).join(', ')
@@ -76,9 +76,9 @@ export function read(r: unknown): unknown {
 export const usable = (v: unknown) => { const o = v as { parts?: unknown; weapon?: { base?: unknown; model?: unknown } } | null; return !!o && ((Array.isArray(o.parts) && o.parts.length > 1) || typeof o.weapon?.base === 'string' || (Array.isArray(o.weapon?.model) && o.weapon.model.length > 2)) }
 /** Sculpting takes 11 to 20 seconds, sometimes more, so when the first answer is late the small model is asked too and the quickest wins. */
 export async function forge(ai: Ai, text: string, best = true, late = 21_000, max = 38_000): Promise<unknown> {
-  const once = async () => { const o = read(await ai.run(best && asked === 1 ? BEST : MODEL, ask(text))); if (!usable(o)) throw new Error('no weapon'); return o }
+  let asked = 0; const once = async () => { const o = read(await ai.run(best && asked === 1 ? BEST : MODEL, ask(text))); if (!usable(o)) throw new Error('no weapon'); return o }
   return new Promise((yes, no) => {
-    let open = 0, asked = 0; const go = () => { if (asked >= 2) return; asked++; open++; once().then((o) => { stop(); yes(o) }, (e) => { open--; if (/neurons|4006/i.test(String(e))) asked = 2; if (asked < 2) go(); else if (!open) { stop(); no(e) } }) }
+    let open = 0; const go = () => { if (asked >= 2) return; asked++; open++; once().then((o) => { stop(); yes(o) }, (e) => { console.warn('cloud', asked, String(e)); open--; if (/neurons|4006/i.test(String(e))) asked = 2; if (asked < 2) go(); else if (!open) { stop(); no(e) } }) }
     const t = setTimeout(go, late), end = setTimeout(() => no(new Error('too slow')), max), stop = () => { clearTimeout(t); clearTimeout(end) }; go()
   })
 }

@@ -4,6 +4,7 @@ import { PRESETS } from '../shared/presets.ts'
 import { ATTACKS, clean, FAR, TEMPERS } from '../shared/weapon.ts'
 import { ANIMALS, BASES, THINGS } from '../shared/kit.ts'
 import { Game } from '../server/game.ts'
+import { forge } from '../server/ai.ts'
 import { TWISTS, deal, twist } from '../shared/twists.ts'
 import { PLACES } from '../shared/places.ts'
 import { count, KEYS, tidyLook } from '../shared/look.ts'
@@ -71,4 +72,8 @@ test('cards mix boons and curses, and looks from outside are always valid', () =
   for (let i = 0; i < 40; i++) { const l = deal(['leg']), good = l.filter((x) => twist(x)!.good).length; expect(new Set(l).size).toBe(5); expect(l).not.toContain('leg'); expect(good).toBeGreaterThanOrEqual(2); expect(good).toBeLessThanOrEqual(3) }
   for (const raw of [null, 'x', { paint: -1, head: 1e9, body: NaN, skin: '2', dance: 1.5 }]) { const l = tidyLook(raw, 3); for (const k of KEYS) { expect(l[k]).toBeGreaterThanOrEqual(0); expect(l[k]).toBeLessThan(count(k)) } }
   const { g, last } = room(async () => PRESETS[0]); g.join('aaaaaaaa', 'Alex', { head: 4 }); g.join('bbbbbbbb', 'Dad'); g.handle('bbbbbbbb', { t: 'look', i: 0, look: { head: 1 } }); expect(last.aaaaaaaa.seats[0]!.look.head).toBe(4); g.handle('aaaaaaaa', { t: 'look', i: 0, look: { head: 9 } }); expect(last.bbbbbbbb.seats[0]!.look.head).toBe(9)
+})
+test('the AI is asked, a bad answer gets a second try, and an empty budget stops at once', async () => {
+  const good = { response: { weapon: { base: 'axe' } } }, ask = async (l: unknown[]) => { const used: string[] = []; const r = await forge({ run: async (m) => { used.push(m); const x = l.shift(); if (x instanceof Error) throw x; return x } }, 'fish').catch(() => 'failed'); return [r, used] as const }
+  const [a, one] = await ask([good]); expect(a).toEqual(good.response); expect(one.length).toBe(1); const [b, two] = await ask([new Error('busy'), good]); expect(b).toEqual(good.response); expect(two[0]).not.toBe(two[1]); const [c, three] = await ask([new Error('4006: neurons'), good]); expect(c).toBe('failed'); expect(three.length).toBe(1)
 })

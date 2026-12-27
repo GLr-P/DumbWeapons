@@ -70,7 +70,7 @@ export class Game {
   private preset() { if (this.used.size >= PRESETS.length) this.used.clear(); const free = PRESETS.map((_, i) => i).filter((i) => !this.used.has(i)), i = free[Math.floor(Math.random() * free.length)]; this.used.add(i); return clean(this.dress(PRESETS[i]), PRESETS[i].name) }
   private async make(s: Full, text: string) {
     const round = this.round; s.ready = s.busy = true; this.made++; let w: Weapon
-    try { if (this.made > 240) throw new Error('enough for one room'); w = clean(this.dress(trim(await this.forge(text), text)), text) } catch (e) { console.warn('forge', String(e)); this.plain = true; const p = this.preset(); w = { ...p, name: text.slice(0, 34), line: `The AI is out. This is a ${p.name.toLowerCase()} with your label on it.` } }
+    try { if (this.made > 240) throw new Error('enough for one room'); w = clean(this.dress(trim(await this.forge(text), text)), text) } catch (e) { console.warn('forge', String(e)); this.plain = true; const p = this.preset(); w = { ...p, name: text.slice(0, 34), line: `The AI is out. This is ${p.name.toLowerCase().replace(/^(the|a|an) /, "").replace(/^(?=[aeiou])/, "an ").replace(/^(?!an )/, "a ")} with your label on it.` } }
     if (round !== this.round || !s.busy) return
     s.weapon = w; s.busy = false; this.check(); this.tell()
   }
