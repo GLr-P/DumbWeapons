@@ -1,0 +1,17 @@
+# The key stays where it is synced to; it is only read. Limits keep the other things on the server alive.
+services:
+  ollama:
+    image: ollama/ollama
+    restart: unless-stopped
+    volumes: ['./models:/root/.ollama']
+    environment: { OLLAMA_NUM_PARALLEL: '1', OLLAMA_MAX_LOADED_MODELS: '1' }
+    mem_limit: ${MEMORY:-3g}
+    cpu_shares: 256
+  helper:
+    image: node:22-alpine
+    restart: unless-stopped
+    depends_on: [ollama]
+    command: ['node', '/helper.mjs']
+    environment: { MODEL: '${MODEL:-qwen3.5:2b}' }
+    volumes: ['./helper.mjs:/helper.mjs:ro', '${KEY:?path of key.txt}:/key.txt:ro']
+    mem_limit: 128m

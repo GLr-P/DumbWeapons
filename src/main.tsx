@@ -93,8 +93,8 @@ function App() {
     {!TV && dress === null && s?.phase === 'lobby' && <Lobby s={s} me={me} dress={setDress} send={(m) => link.current?.send(m)} out={() => out()} />}
     {s?.phase === 'pick' && <Pick s={s} me={me} key={'p' + s.round} send={(m) => link.current?.send(m)} />}
     {s?.phase === 'type' && <Type s={s} me={me} key={s.round} send={(m) => link.current?.send(m)} />}
-    {s?.phase === 'forge' && <section class="type"><h2>The AI is building</h2><ul class="wait">{s.seats.map((x) => x && <li style={{ '--c': hue(x.look) }}>{x.name}</li>)}</ul><div class="belt"><i /></div></section>}
-    {scene.stage === 'show' && s?.weapons[scene.at] && <Card key={scene.at} w={s.weapons[scene.at]!} name={s.seats[scene.at]?.name ?? ''} color={hue(s.seats[scene.at]?.look)} />}
+    {s?.phase === 'forge' && <section class="type"><h2>The AI is building</h2><ul class="wait">{s.seats.map((x, i) => x && <li style={{ '--c': hue(x.look) }}>{x.name}<small>{x.bot && s.by[i] === 'house' ? 'ready' : maker(s.by[i])}</small></li>)}</ul><div class="belt"><i /></div></section>}
+    {scene.stage === 'show' && s?.weapons[scene.at] && <Card key={scene.at} by={maker(s.by[scene.at])} w={s.weapons[scene.at]!} name={s.seats[scene.at]?.name ?? ''} color={hue(s.seats[scene.at]?.look)} />}
     {scene.stage === 'fight' && s && <Hud s={s} />}
     {scene.stage === 'fight' && !over && <div class="kills" aria-live="polite">{kills.map((k) => <p key={k.id}>{k.text}</p>)}</div>}
     {over && s && <section class="over">
@@ -107,6 +107,11 @@ function App() {
 }
 /** "Alex wins" or "Alex and Gary win". */
 const names = (s: State, f: (i: number) => boolean) => { const l = s.seats.flatMap((x, i) => (x && f(i) ? [x.name] : [])); return l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]} win` : `${l[0]} wins` }
+export const MAKERS: Record<string, string> = { pc: 'Desktop', server: 'Home server', cloud: 'Cloudflare', words: 'No AI answered, built from your words', house: 'House robot\'s own' }
+/** 'pc gemma4:12b' as words. */
+const maker = (by = '') => { const [id, model] = by.split(' '); return MAKERS[id] ? MAKERS[id] + (model ? ` (${model})` : '') : 'Looking for an AI' }
+/** The AIs, best first. The first one that is on gets the work. */
+const Ais = ({ s }: { s: State }) => { const first = s.ai.find((a) => a.on); return s.ai.length ? <ul class="ais" aria-label="AI status">{s.ai.map((a) => <li key={a.id} class={a === first ? 'first' : a.on ? 'on' : ''}><i /><b>{MAKERS[a.id]}</b><span>{!a.on ? (a.id === 'cloud' ? `used up until ${new Date(new Date().setUTCHours(24, 0, 0, 0)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'off') : `${a.model} ${a === first ? 'builds the weapons' : 'on standby'}`}</span></li>)}</ul> : null }
 /** What this round is about. */
 function Game({ s }: { s: State }) {
   const m = mode(s.mode), on = (t: number) => s.seats.flatMap((x, i) => (x && s.teams[i] === t ? [x.name] : [])).join(' and ')
@@ -123,6 +128,7 @@ function Lobby({ s, me, send, out, dress }: { s: State; me: number[]; send: Send
     <div class="modes"><label for="m">Game</label>{host ? <select id="m" value={s.choice} onChange={(e) => send({ t: 'mode', id: e.currentTarget.value })}>{[MIX, ...MODES].map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select> : <b>{s.choice === MIX.id ? MIX.name : mode(s.choice).name}</b>}<p>{s.choice === MIX.id ? MIX.text : mode(s.choice).text}{s.choice !== MIX.id && mode(s.choice).need > n && n > 1 ? ' House robots fill the empty spots.' : ''}</p></div>
     {host ? <button class="go" disabled={n < 2} onClick={() => { wake(); send({ t: 'start' }) }}>{n < 2 ? 'Needs 2 fighters' : 'Start'}</button> : <p>{s.seats[s.host]?.name} starts the match.</p>}
     <p class="rule">First to {WINS} rounds wins. Better ideas hit a little harder. A new place and a new twist every round.</p>
+    <Ais s={s} />
     <div class="adds"><button onClick={() => openTv(s.code)}>Open the TV screen</button><button class="quiet" onClick={out}>Leave</button></div>
   </main>
 }
@@ -155,13 +161,13 @@ function Type({ s, me, send }: { s: State; me: number[]; send: Send }) {
       <label for="w">{me.length > 1 ? `${x.name}, arm your robot` : 'Arm your robot'}</label>
       <input id="w" key={i} ref={(e) => { if (e && !text) e.focus() }} value={text} maxLength={70} autoComplete="off" enterKeyHint="done" placeholder={hint.current} onInput={(e) => setText(e.currentTarget.value)} />
       <button class="go" type="submit" disabled={!text.trim()}>Build it</button>
-    </form> : <><h2>{TV ? 'Arm your robots' : 'The AI is on it'}</h2><p>{wait.length ? `Waiting for ${wait.map((q) => q!.name).join(', ')}` : 'Almost ready'}</p><div class="belt"><i /></div></>}
+    </form> : <><h2>{TV ? 'Arm your robots' : 'The AI is on it'}</h2><p>{wait.length ? `Waiting for ${wait.map((q) => q!.name).join(', ')}` : 'Almost ready'}</p>{me.some((k) => s.by[k]) && <p class="by">Building now: {[...new Set(me.map((k) => s.by[k]).filter(Boolean))].map(maker).join(', ')}</p>}<div class="belt"><i /></div></>}
   </section>
 }
 const DOES: Record<string, string> = { none: '', fire: 'sets on fire', ice: 'freezes', electric: 'shocks', explode: 'blows up', poison: 'poisons', swarm: 'lets a swarm out', goo: 'glues feet down', loud: 'blasts everyone back', bounce: 'launches people', drain: 'steals health' }
 const Bar = ({ n, v }: { n: string; v: number }) => <div class="bar"><span>{n}</span><i><b style={{ width: `${Math.round(v * 100)}%` }} /></i></div>
-function Card({ w, name, color }: { w: Weapon; name: string; color: string }) {
-  return <section class="card" style={{ '--c': color }}><p class="who">{name}</p><h2>{w.name}</h2><p class="line">{w.line}</p><div class="bars"><Bar n="Weight" v={(w.mass - 1) / 4.2} /><Bar n="Sharp" v={w.sharp} /><Bar n="Idea" v={w.idea / 10} /></div><ul class="kit">{w.effect !== 'none' && <li><b>Hit</b>{DOES[w.effect]}</li>}{w.off && <li><b>{w.off.kind === 'shield' ? 'Shield' : 'Left hand'}</b>{w.off.name}</li>}{w.armor && <li><b>Armor</b>{w.armor.name}</li>}{w.pet && <li><b>Pet</b>{w.pet.name}</li>}{w.spell && <li><b>Spell</b>{w.spell.name}</li>}</ul></section>
+function Card({ w, name, color, by }: { w: Weapon; name: string; color: string; by: string }) {
+  return <section class="card" style={{ '--c': color }}><p class="who">{name}</p><h2>{w.name}</h2><p class="line">{w.line}</p><div class="bars"><Bar n="Weight" v={(w.mass - 1) / 4.2} /><Bar n="Sharp" v={w.sharp} /><Bar n="Idea" v={w.idea / 10} /></div><ul class="kit">{w.effect !== 'none' && <li><b>Hit</b>{DOES[w.effect]}</li>}{w.off && <li><b>{w.off.kind === 'shield' ? 'Shield' : 'Left hand'}</b>{w.off.name}</li>}{w.armor && <li><b>Armor</b>{w.armor.name}</li>}{w.pet && <li><b>Pet</b>{w.pet.name}</li>}{w.spell && <li><b>Spell</b>{w.spell.name}</li>}</ul><p class="by">Made by: {by}</p></section>
 }
 function Hud({ s }: { s: State }) {
   const ids = s.seats.flatMap((x, i) => (x && s.weapons[i] ? [i] : [])), bars = useRef<(HTMLElement | null)[]>([]), tags = useRef<(HTMLElement | null)[]>([]), extra = useRef<(HTMLElement | null)[]>([])

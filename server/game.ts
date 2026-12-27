@@ -6,30 +6,35 @@ import { place, PLACES } from '../shared/places.ts'
 import { random, tidyLook } from '../shared/look.ts'
 import { MIX, MODES, mode, THEMES } from '../shared/modes.ts'
 import { wordy } from './words.ts'
-import { FIGHT_SECONDS, PICK_SECONDS, SEATS, TYPE_SECONDS, WINS, type Phase, type Seat, type State, type ToClient, type ToServer } from '../shared/net.ts'
-interface Full extends Seat { token: string; weapon: Weapon | null; busy: boolean; vote: number }
+import { FIGHT_SECONDS, PICK_SECONDS, SEATS, TYPE_SECONDS, WINS, type Maker, type Phase, type Seat, type State, type ToClient, type ToServer } from '../shared/net.ts'
+interface Full extends Seat { token: string; weapon: Weapon | null; busy: boolean; vote: number; by: string; text: string }
 const BOTS = ['Unit 4', 'Gary', 'Test Subject B', 'The Intern', 'Linda']
 const STRAYS = ['dog', 'cat', 'goose', 'crab', 'chicken', 'frog', 'penguin', 'pig', 'rat', 'octopus', 'duck', 'bee'], WALK = ['walk', 'hop'] as const
 const tidy = (s: unknown, n: number) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n)
+/** Makes a weapon. Says which AI is at it, every time that changes. */
+export type Forge = (text: string, say: (by: string) => void) => Promise<unknown>
 export class Game {
   seats: (Full | null)[] = Array.from({ length: SEATS }, () => null); phase: Phase = 'lobby'; round = 0; winner = -1; seed = 0; plain = false; private until = 0; private done = new Map<string, number>(); private firstDone = 0; private used = new Set<number>(); made = 0; watchers = new Set<string>(); private alone = 0; offer: string[] = []; twists: string[] = []; place = 'stadium'; private places: string[] = []
-  choice = MIX.id; mode = 'classic'; theme = ''; boss = -1; private bag: string[] = []; private themes: string[] = []
-  readonly code: string; private send: (token: string, m: ToClient) => void; private forge: (text: string) => Promise<unknown>; private now: () => number
-  constructor(code: string, send: (token: string, m: ToClient) => void, forge: (text: string) => Promise<unknown>, now = () => Date.now()) { this.code = code; this.send = send; this.forge = forge; this.now = now }
+  ai: Maker[] = []; choice = MIX.id; mode = 'classic'; theme = ''; boss = -1; private bag: string[] = []; private themes: string[] = []
+  readonly code: string; private send: (token: string, m: ToClient) => void; private forge: Forge; private now: () => number
+  constructor(code: string, send: (token: string, m: ToClient) => void, forge: Forge, now = () => Date.now()) { this.code = code; this.send = send; this.forge = forge; this.now = now }
   private tokens() { return [...new Set(this.seats.flatMap((s) => (s && !s.bot && s.here ? [s.token] : [])))] }
   private host() { return this.seats.findIndex((s) => s && !s.bot && s.here) }
-  state(): State { return { code: this.code, phase: this.phase, round: this.round, host: this.host(), left: Math.max(0, this.until - this.now()), seed: this.seed, winner: this.winner, plain: this.plain, offer: this.phase === 'pick' ? this.offer : [], votes: this.seats.map((s) => s?.vote ?? -1), twists: this.twists, place: this.place, choice: this.choice, mode: this.mode, theme: this.theme, boss: this.boss, teams: this.teams(), weapons: this.phase === 'fight' || this.phase === 'over' ? this.gear() : [], seats: this.seats.map((s) => s && { name: s.name, color: s.color, look: s.look, wins: s.wins, here: s.here, bot: s.bot, ready: s.ready }) } }
+  state(): State { return { code: this.code, phase: this.phase, round: this.round, host: this.host(), left: Math.max(0, this.until - this.now()), seed: this.seed, winner: this.winner, plain: this.plain, offer: this.phase === 'pick' ? this.offer : [], votes: this.seats.map((s) => s?.vote ?? -1), twists: this.twists, place: this.place, choice: this.choice, mode: this.mode, ai: this.ai, by: this.phase === 'lobby' || this.phase === 'pick' ? [] : this.seats.map((_, i) => this.seats[this.phase === 'type' || this.phase === 'forge' ? i : this.from(i)]?.by ?? ''), theme: this.theme, boss: this.boss, teams: this.teams(), weapons: this.phase === 'fight' || this.phase === 'over' ? this.gear() : [], seats: this.seats.map((s) => s && { name: s.name, color: s.color, look: s.look, wins: s.wins, here: s.here, bot: s.bot, ready: s.ready }) } }
   /** Two on two: the first two seats against the other two. */
   private teams() { const l = this.seats.flatMap((s, i) => (s ? [i] : [])); return this.seats.map((_, i) => (this.mode === 'boss' ? (i === this.boss ? 1 : 0) : this.mode === 'teams' ? (l.indexOf(i) < 2 ? 0 : 1) : i)) }
   tell(only?: string) { const s = this.state(); for (const t of only ? [only] : [...this.tokens(), ...this.watchers]) this.send(t, { t: 'state', s, me: this.seats.flatMap((x, i) => (x && !x.bot && x.token === t ? [i] : [])) }) }
   /** With "Wrong Order" everyone fights with what the player before them made. */
-  private gear() { const l = this.seats.flatMap((s, i) => (s ? [i] : [])); return this.seats.map((s, i) => (s ? this.seats[this.twists.includes('swap') ? l[(l.indexOf(i) + l.length - 1) % l.length] : i]?.weapon ?? null : null)) }
+  private from(i: number) { const l = this.seats.flatMap((s, i) => (s ? [i] : [])); return this.twists.includes('swap') && l.length ? l[(l.indexOf(i) + l.length - 1) % l.length] : i }
+  private gear() { return this.seats.map((s, i) => (s ? this.seats[this.from(i)]?.weapon ?? null : null)) }
+  /** The small home server is slow: with it at work everyone waits longer. */
+  private patience() { return this.seats.some((s) => s?.busy && s.by.startsWith('server')) ? 110_000 : 45_000 }
   /** With "Bring Your Pet" nobody comes alone. */
   private dress(raw: unknown) { const o = raw as Record<string, unknown> | null; return o && typeof o === 'object' && !o.pet && this.twists.includes('pets') ? { ...o, pet: { is: some(STRAYS, 1)[0], move: some(WALK, 1)[0] } } : raw }
   private sit(token: string, name: string, bot: boolean, look?: unknown): string | null {
     const i = this.seats.indexOf(null); if (i < 0) return 'full'; if (!['lobby', 'over'].includes(this.phase) ) return 'busy'
     let n = tidy(name, 14) || 'Nobody'; for (let k = 2; this.seats.some((s) => s?.name.toLowerCase() === n.toLowerCase()); k++) n = `${n.replace(/ \d$/, '').slice(0, 12)} ${k}`
-    this.seats[i] = { token, name: n, color: i, look: bot ? random() : tidyLook(look, i), wins: 0, here: true, bot, ready: false, weapon: null, busy: false, vote: -1 }; return null
+    this.seats[i] = { token, name: n, color: i, look: bot ? random() : tidyLook(look, i), wins: 0, here: true, bot, ready: false, weapon: null, busy: false, vote: -1, by: '', text: '' }; return null
   }
   join(token: string, name: string, look?: unknown): string | null {
     const mine = this.seats.filter((s) => s && !s.bot && s.token === token)
@@ -79,22 +84,22 @@ export class Game {
   private tally() { const n = this.offer.map((_, k) => this.seats.filter((s) => s && s.vote === k).length), top = Math.max(...n); this.twists = some(this.offer.filter((_, k) => n[k] === top), 1); this.type() }
   private type() {
     this.phase = 'type'; this.until = this.now() + TYPE_SECONDS * 1000
-    for (const s of this.seats) if (s) { s.ready = s.bot; s.busy = false; s.weapon = s.bot && !this.theme ? this.preset() : null }
+    for (const s of this.seats) if (s) { s.ready = s.bot; s.busy = false; s.weapon = s.bot && !this.theme ? this.preset() : null; s.by = s.bot && !this.theme ? 'house' : '' }
     // House robots keep to the theme too, so theirs has to be made.
     if (this.theme) for (const s of this.seats) if (s?.bot) void this.make(s, `something from ${this.theme}`)
     this.check()
   }
   private preset() { if (this.used.size >= PRESETS.length) this.used.clear(); const free = PRESETS.map((_, i) => i).filter((i) => !this.used.has(i)), i = free[Math.floor(Math.random() * free.length)]; this.used.add(i); return clean(this.dress(PRESETS[i]), PRESETS[i].name) }
   private async make(s: Full, text: string) {
-    const round = this.round; s.ready = s.busy = true; this.made++; let w: Weapon
-    try { if (this.made > 240) throw new Error('enough for one room'); w = clean(this.dress(trim(await this.forge(this.theme ? `${text} (it must also clearly fit the theme "${this.theme}")` : text), text)), text) } catch (e) { console.warn('forge', String(e)); this.plain = true; w = clean(this.dress(wordy(text)), text) }
+    const round = this.round, say = (by: string) => { if (round !== this.round || !s.busy || s.by === by) return; s.by = by; if (this.phase === 'forge') this.until = Math.max(this.until, this.now() + this.patience() - 45_000); this.tell() }; s.ready = s.busy = true; s.by = ''; s.text = text; this.made++; let w: Weapon
+    try { if (this.made > 240) throw new Error('enough for one room'); w = clean(this.dress(trim(await this.forge(this.theme ? `${text} (it must also clearly fit the theme "${this.theme}")` : text, say), text)), text) } catch (e) { console.warn('forge', String(e)); this.plain = true; if (round === this.round && s.busy) s.by = 'words'; w = clean(this.dress(wordy(text)), text) }
     if (round !== this.round || !s.busy) return
     s.weapon = w; s.busy = false; this.check(); this.tell()
   }
   private check() {
     const l = this.seats.filter((s): s is Full => !!s)
     if (this.phase === 'pick' && l.every((s) => s.bot || !s.here || s.vote >= 0) && l.some((s) => s.vote >= 0)) return this.tally()
-    if (this.phase === 'type' && l.every((s) => s.ready || !s.here)) { for (const s of l) if (!s.ready) { s.ready = true; s.weapon = this.preset() } this.phase = 'forge'; this.until = this.now() + 45_000 }
+    if (this.phase === 'type' && l.every((s) => s.ready || !s.here)) { for (const s of l) if (!s.ready) { s.ready = true; s.by = 'house'; s.weapon = this.preset() } this.phase = 'forge'; this.until = this.now() + this.patience() }
     if (this.phase === 'forge' && l.every((s) => s.weapon)) { this.phase = 'fight'; this.seed = Math.floor(Math.random() * 1e9); this.until = this.now() + FIGHT_SECONDS * 1000 }
     if (this.phase === 'fight') this.settle()
   }
@@ -108,8 +113,8 @@ export class Game {
     // Only a big screen is left: after a while the room is free for new players.
     if (this.tokens().length || !this.seats.some(Boolean)) this.alone = 0; else if (!this.alone) this.alone = this.now(); else if (this.now() - this.alone > 90_000) { this.seats.fill(null); this.lobby(); this.tell(); return }
     if (this.phase === 'pick' && this.now() > this.until) { this.tally(); this.tell() }
-    if (this.phase === 'type' && this.now() > this.until) { for (const s of this.seats) if (s && !s.ready) { s.ready = true; s.weapon = this.preset() } this.check(); this.tell() }
-    if (this.phase === 'forge' && this.now() > this.until) { for (const s of this.seats) if (s && !s.weapon) { s.busy = false; s.weapon = this.preset() } this.check(); this.tell() }
+    if (this.phase === 'type' && this.now() > this.until) { for (const s of this.seats) if (s && !s.ready) { s.ready = true; s.by = 'house'; s.weapon = this.preset() } this.check(); this.tell() }
+    if (this.phase === 'forge' && this.now() > this.until) { for (const s of this.seats) if (s && !s.weapon) { s.busy = false; s.by = s.text ? 'words' : 'house'; s.weapon = s.text ? clean(this.dress(wordy(s.text)), s.text) : this.preset() } this.check(); this.tell() }
     if (this.phase === 'fight') { this.settle(); if (this.phase === 'fight' && this.now() > this.until) { this.phase = 'over'; this.winner = -1; this.tell() } }
   }
 }

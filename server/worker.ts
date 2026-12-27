@@ -1,12 +1,13 @@
 // Cloudflare side: the pages, one Durable Object per room, and one that keeps the line to the owner's PC, whose graphics card answers faster than the cloud.
 import { DurableObject } from 'cloudflare:workers'
 import { Game } from './game.ts'
-import { forge, create, type Ai } from './ai.ts'
-import type { ToClient, ToServer } from '../shared/net.ts'
+import { forge, create, MODEL, type Ai } from './ai.ts'
+import type { Maker, ToClient, ToServer } from '../shared/net.ts'
 type Space = { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Request): Promise<Response> } }
 interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string }
 /** What the owner's PC should use. If it doesn't have it, it takes gemma4:12b. */
 const PC_MODEL = 'gemma4:12b'
+const at = (env: Env, id: string) => env.HELPERS.get(env.HELPERS.idFromName(id))
 const IDLE = 30 * 60_000
 export class Room extends DurableObject<Env> {
   game: Game | null = null; sockets = new Map<string, WebSocket>(); touched = 0; timer: ReturnType<typeof setInterval> | null = null
@@ -14,8 +15,8 @@ export class Room extends DurableObject<Env> {
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a websocket', { status: 426 })
     const code = new URL(req.url).pathname.slice(4), [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept()
     const env = this.env as Env
-    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text)))
-    this.touched = Date.now(); this.timer ??= setInterval(() => this.tick(), 1000); let me = '', n = 0, since = Date.now()
+    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text, say) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text, say)))
+    this.touched = Date.now(); this.timer ??= setInterval(() => this.tick(), 1000); void this.look(); let me = '', n = 0, since = Date.now()
     ws.addEventListener('message', (e) => {
       if (typeof e.data !== 'string' || e.data.length > 1000) return
       if (Date.now() - since > 1000) { since = Date.now(); n = 0 } if (++n > 20) return
@@ -37,36 +38,49 @@ export class Room extends DurableObject<Env> {
   }
   raw(ws: WebSocket, m: ToClient) { try { ws.send(JSON.stringify(m)) } catch { /* closing */ } }
   gone(t: string, ws: WebSocket, forGood: boolean) { if (this.sockets.get(t) !== ws) return; this.sockets.delete(t); this.game?.leave(t, forGood) }
+  /** Which AIs are there right now. */
+  seen = 0
+  async look() {
+    if (Date.now() - this.seen < 10_000) return; this.seen = Date.now(); const env = this.env as Env, l = await Promise.all((['pc', 'cloud', 'server'] as const).map(async (id): Promise<Maker> => { try { const o = await (await at(env, id).fetch(new Request(id === 'cloud' ? 'https://x/cloud' : 'https://x/'))).json() as { on: boolean; model?: string }; return { id, on: o.on, model: o.model || (id === 'pc' ? PC_MODEL : id === 'cloud' ? MODEL.split('/').pop()! : '') } } catch { return { id, on: false, model: '' } } }))
+    if (this.game && JSON.stringify(l) !== JSON.stringify(this.game.ai)) { this.game.ai = l; this.game.tell() }
+  }
   tick() {
-    this.game?.tick(); if (this.sockets.size ? Date.now() - this.touched < IDLE : Date.now() - this.touched < 120_000) return
+    this.game?.tick(); if (this.sockets.size) void this.look(); if (this.sockets.size ? Date.now() - this.touched < IDLE : Date.now() - this.touched < 120_000) return
     for (const ws of this.sockets.values()) { this.raw(ws, { t: 'no', why: 'idle' }); try { ws.close(4001, 'idle') } catch { /* gone */ } }
     this.sockets.clear(); if (this.timer) clearInterval(this.timer); this.timer = null; this.game = null
   }
 }
-/** The owner's PC answers in 2 to 5 seconds and costs nothing, so it goes first. The cloud has a small free amount per day: only when the PC is off, wrong or slow. */
-async function build(env: Env, text: string): Promise<unknown> {
-  const pc = local(env, text).then((o) => o ?? Promise.reject(new Error('off'))); pc.catch(() => 0)
-  const first = await Promise.race([pc.catch(() => null), new Promise<null>((r) => setTimeout(r, 20_000, null))])
-  return first ?? Promise.any([pc, forge(env.AI, text)])
+/** The owner's desktop costs nothing and draws well, so it goes first. If it is off, wrong or slow: the cloud, which has a small free amount per day, and the home server, which is slow but never runs out. */
+async function build(env: Env, text: string, say: (by: string) => void): Promise<unknown> {
+  let done = false; const at = (by: string) => { if (!done) say(by) }, end = (by: string) => (o: unknown) => { if (!done) { say(by); done = true } return o }
+  at('pc ' + PC_MODEL); const pc = local(env, 'pc', text, (m) => at('pc ' + m)).then((r) => end('pc ' + r.model)(r.o)); pc.catch(() => 0)
+  const first = await Promise.race([pc.catch(() => null), new Promise<null>((r) => setTimeout(r, 20_000, null))]); if (first) return first
+  const name = 'cloud ' + MODEL.split('/').pop(); at(name)
+  const cloud = forge(env.AI, text).then(end(name)); let home = ''; cloud.catch((e) => { if (/neurons|4006/i.test(String(e))) void out(env); if (home) at(home) })
+  const server = local(env, 'server', text, (m) => { home = 'server ' + m }).then((r) => end('server ' + r.model)(r.o))
+  return Promise.any([pc, cloud, server])
 }
-async function local(env: Env, text: string): Promise<unknown> {
-  try {
-    const run = async (q: { messages: unknown }) => { const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify({ messages: q.messages, model: PC_MODEL }) })); if (!r.ok) throw new Error(await r.text()); return { response: await r.text() } }
-    return await create(text, run)
-  } catch (e) { console.warn('helper', String(e)) }
-  return null
+const out = (env: Env) => at(env, 'cloud').fetch(new Request('https://x/out', { method: 'POST' })).catch(() => 0)
+async function local(env: Env, who: 'pc' | 'server', text: string, start: (model: string) => void): Promise<{ o: unknown; model: string }> {
+  const line = at(env, who), s = await (await line.fetch(new Request('https://x/'))).json() as { on: boolean; model: string }; if (!s.on) throw new Error(who + ' off'); let model = s.model || (who === 'pc' ? PC_MODEL : ''); start(model)
+  const run = async (q: { messages: unknown }) => { const r = await line.fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify({ messages: q.messages, ...(who === 'pc' ? { model: PC_MODEL } : { wait: 110 }) }) })); if (!r.ok) throw new Error(await r.text()); const m = r.headers.get('x-model'); if (m && m !== 'old helper') model = m; return { response: await r.text() } }
+  try { return { o: await create(text, run), model } } catch (e) { console.warn('helper', who, String(e)); throw e }
 }
 /** The PC calls in and waits for work, so nothing on the home network has to be open. */
 export class Helper extends DurableObject<Env> {
-  ws: WebSocket | null = null; heard = 0; n = 0; last: object = {}; since = 0; used = ''; jobs = new Map<number, (s: string | null) => void>()
+  kind = ''; ws: WebSocket | null = null; heard = 0; n = 0; last: object = {}; since = 0; used = ''; jobs = new Map<number, (s: string | null) => void>()
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get('Upgrade') === 'websocket') {
       const [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept(); try { this.ws?.close(4002, 'replaced') } catch { /* gone */ } this.ws = ws; this.heard = this.since = Date.now()
-      ws.addEventListener('message', (e) => { this.heard = Date.now(); if (typeof e.data !== 'string' || e.data.length > 40_000) return; try { const m = JSON.parse(e.data) as { id?: number; text?: string; model?: string }; if (typeof m.model === 'string') this.used = m.model.slice(0, 40); if (typeof m.id === 'number') this.jobs.get(m.id)?.(typeof m.text === 'string' && m.text ? m.text : null) } catch { /* not ours */ } })
+      ws.addEventListener('message', (e) => { this.heard = Date.now(); if (typeof e.data !== 'string' || e.data.length > 40_000) return; try { const m = JSON.parse(e.data) as { id?: number; text?: string; model?: string }; if (typeof m.model === 'string') this.used = this.kind = m.model.slice(0, 40); if (typeof m.id === 'number') this.jobs.get(m.id)?.(typeof m.text === 'string' && m.text ? m.text : null) } catch { /* not ours */ } })
       const bye = () => { if (this.ws !== ws) return; this.ws = null; for (const f of this.jobs.values()) f(null) }; ws.addEventListener('close', bye); ws.addEventListener('error', bye)
       return new Response(null, { status: 101, webSocket: client } as ResponseInit)
     }
-    if (req.method === 'GET') return Response.json({ on: !!this.ws && Date.now() - this.heard < 50_000, since: this.since && new Date(this.since).toISOString(), heard: this.heard && new Date(this.heard).toISOString(), jobs: this.n, last: this.last })
+    // The one called 'cloud' has no line, it only remembers that today's free amount is gone.
+    const day = new Date().toISOString().slice(0, 10), path = new URL(req.url).pathname, store = (this.ctx as unknown as { storage: { get(k: string): Promise<unknown>; put(k: string, v: unknown): Promise<void> } }).storage
+    if (path === '/out') { await store.put('out', day); return new Response('ok') }
+    if (path === '/cloud') return Response.json({ on: (await store.get('out')) !== day })
+    if (req.method === 'GET') return Response.json({ model: this.kind, on: !!this.ws && Date.now() - this.heard < 50_000, since: this.since && new Date(this.since).toISOString(), heard: this.heard && new Date(this.heard).toISOString(), jobs: this.n, last: this.last })
     // It says hello every 20 seconds. No hello: the PC is asleep or off.
     if (!this.ws || Date.now() - this.heard > 50_000) return new Response('off', { status: 503 })
     const id = ++this.n, from = Date.now(), q = JSON.parse(await req.text()) as { messages: unknown; model?: string; wait?: number } | unknown[], { messages, model, wait = 25 } = Array.isArray(q) ? { messages: q } : q; this.used = ''
@@ -77,6 +91,6 @@ export class Helper extends DurableObject<Env> {
 export default { async fetch(req: Request, env: Env): Promise<Response> {
   const u = new URL(req.url)
   if (u.pathname.startsWith('/ws/')) { const code = u.pathname.slice(4); if (!/^[A-Z]{4}$/.test(code)) return new Response('Bad room', { status: 400 }); const from = req.headers.get('Origin'); if (from && new URL(from).host !== u.host) return new Response('No', { status: 403 }); return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(req) }
-  if (u.pathname === '/helper') { if (!env.HELPER_KEY || req.headers.get('Authorization') !== `Bearer ${env.HELPER_KEY}`) return new Response('No', { status: 403 }); return env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(req) }
+  if (u.pathname === '/helper') { if (!env.HELPER_KEY || req.headers.get('Authorization') !== `Bearer ${env.HELPER_KEY}`) return new Response('No', { status: 403 }); return at(env, u.searchParams.get('who') === 'server' ? 'server' : 'pc').fetch(req) }
   return env.ASSETS.fetch(req)
 } }

@@ -35,3 +35,9 @@ test('theme night tells the AI the theme, for house robots too', async () => {
 test('a mix starts normal, changes every round and only picks what fits', async () => {
   for (let k = 0; k < 12; k++) { const r = room(); r.g.handle('aaaaaaaa', { t: 'start' }); expect(r.s().mode).toBe('classic'); let was = 'classic'; for (let i = 0; i < 4; i++) { await play(r, i % 2); r.g.handle('aaaaaaaa', { t: 'next' }); const m = mode(r.s().mode); expect(m.id).not.toBe(was); expect(m.need).toBe(2); if (m.edge) expect(place(r.s().place).room).toBeFalsy(); was = m.id } }
 })
+test('everyone sees which AI builds what, and a slow one gets more time', async () => {
+  let now = 0, say!: (by: string) => void; const last: Record<string, State> = {}, g = new Game('ABCD', (t, m: ToClient) => { if (m.t === 'state') last[t] = m.s }, (_, f) => { say = f; return new Promise(() => 0) }, () => now), s = () => last.aaaaaaaa, pass = (ms: number) => { now += ms; g.tick() }
+  g.join('aaaaaaaa', 'Alex'); g.handle('aaaaaaaa', { t: 'bot' }); g.handle('aaaaaaaa', { t: 'mode', id: 'classic' }); g.handle('aaaaaaaa', { t: 'start' }); pass(26_000); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'a shovel' }); expect(s().phase).toBe('forge'); expect(s().by[1]).toBe('house')
+  say('cloud gemma'); expect(s().by[0]).toBe('cloud gemma'); pass(40_000); say('server small'); expect(s().by[0]).toBe('server small'); pass(50_000); expect(s().phase).toBe('forge')
+  pass(60_000); expect(s().phase).toBe('fight'); expect(s().by[0]).toBe('words'); expect(s().weapons[0]!.name.toLowerCase()).toContain('shovel')
+})
