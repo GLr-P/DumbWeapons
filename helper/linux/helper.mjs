@@ -1,9 +1,9 @@
 // Dumb Weapons AI helper for a Linux server: connects out to the game, waits for weapon ideas, answers through Ollama. Nothing connects in.
 import fs from 'node:fs'
-const { SERVER = 'wss://dumbweapons.nanotechservices.workers.dev/helper?who=server', OLLAMA = 'http://ollama:11434', MODEL = 'qwen3.5:2b', KEY_FILE = '/key.txt' } = process.env
+const { SERVER = 'wss://dumbweapons.nanotechservices.workers.dev/helper?who=server', OLLAMA = 'http://ollama:11434', MODEL = 'gemma4:e2b-it-qat', KEY_FILE = '/key.txt' } = process.env
 const note = (t) => console.log(new Date().toISOString().slice(0, 19), t)
 async function answer(messages) {
-  const r = await fetch(OLLAMA + '/api/chat', { method: 'POST', signal: AbortSignal.timeout(115_000), body: JSON.stringify({ model: MODEL, messages, stream: false, think: false, format: 'json', keep_alive: '10m', options: { temperature: 0.6, num_ctx: 6144, num_predict: 1400 } }) })
+  const r = await fetch(OLLAMA + '/api/chat', { method: 'POST', signal: AbortSignal.timeout(115_000), body: JSON.stringify({ model: MODEL, messages, stream: false, think: false, format: 'json', keep_alive: '10m', options: { temperature: 0.6, num_ctx: 2048, num_predict: 300 } }) })
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`); return (await r.json()).message.content
 }
 let wait = 3

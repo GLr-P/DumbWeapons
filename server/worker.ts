@@ -1,7 +1,7 @@
 // Cloudflare side: the pages, one Durable Object per room, and one that keeps the line to the owner's PC, whose graphics card answers faster than the cloud.
 import { DurableObject } from 'cloudflare:workers'
 import { Game } from './game.ts'
-import { forge, create, MODEL, type Ai } from './ai.ts'
+import { forge, create, quick, MODEL, type Ai } from './ai.ts'
 import type { Maker, ToClient, ToServer } from '../shared/net.ts'
 type Space = { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Request): Promise<Response> } }
 interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string }
@@ -57,14 +57,15 @@ async function build(env: Env, text: string, say: (by: string) => void): Promise
   const first = await Promise.race([pc.catch(() => null), new Promise<null>((r) => setTimeout(r, 20_000, null))]); if (first) return first
   const name = 'cloud ' + MODEL.split('/').pop(); at(name)
   const cloud = forge(env.AI, text).then(end(name)); let home = ''; cloud.catch((e) => { if (/neurons|4006/i.test(String(e))) void out(env); if (home) at(home) })
-  const server = local(env, 'server', text, (m) => { home = 'server ' + m }).then((r) => end('server ' + r.model)(r.o))
-  return Promise.any([pc, cloud, server])
+  // It starts right away, but only counts once the cloud has failed: the cloud draws, this one only writes.
+  const server = local(env, 'server', text, (m) => { home = 'server ' + m }); server.catch(() => 0)
+  return Promise.any([pc, cloud.catch(() => server.then((r) => end('server ' + r.model)(r.o)))])
 }
 const out = (env: Env) => at(env, 'cloud').fetch(new Request('https://x/out', { method: 'POST' })).catch(() => 0)
 async function local(env: Env, who: 'pc' | 'server', text: string, start: (model: string) => void): Promise<{ o: unknown; model: string }> {
   const line = at(env, who), s = await (await line.fetch(new Request('https://x/'))).json() as { on: boolean; model: string }; if (!s.on) throw new Error(who + ' off'); let model = s.model || (who === 'pc' ? PC_MODEL : ''); start(model)
   const run = async (q: { messages: unknown }) => { const r = await line.fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify({ messages: q.messages, ...(who === 'pc' ? { model: PC_MODEL } : { wait: 110 }) }) })); if (!r.ok) throw new Error(await r.text()); const m = r.headers.get('x-model'); if (m && m !== 'old helper') model = m; return { response: await r.text() } }
-  try { return { o: await create(text, run), model } } catch (e) { console.warn('helper', who, String(e)); throw e }
+  try { return { o: await (who === 'pc' ? create : quick)(text, run), model } } catch (e) { console.warn('helper', who, String(e)); throw e }
 }
 /** The PC calls in and waits for work, so nothing on the home network has to be open. */
 export class Helper extends DurableObject<Env> {

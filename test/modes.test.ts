@@ -4,6 +4,7 @@ import { PRESETS } from '../shared/presets.ts'
 import { clean } from '../shared/weapon.ts'
 import { place } from '../shared/places.ts'
 import { HILL, MODES, mode, type Rules } from '../shared/modes.ts'
+import { quick } from '../server/ai.ts'
 import { Game } from '../server/game.ts'
 import type { State, ToClient } from '../shared/net.ts'
 beforeAll(ready)
@@ -34,6 +35,11 @@ test('theme night tells the AI the theme, for house robots too', async () => {
 })
 test('a mix starts normal, changes every round and only picks what fits', async () => {
   for (let k = 0; k < 12; k++) { const r = room(); r.g.handle('aaaaaaaa', { t: 'start' }); expect(r.s().mode).toBe('classic'); let was = 'classic'; for (let i = 0; i < 4; i++) { await play(r, i % 2); r.g.handle('aaaaaaaa', { t: 'next' }); const m = mode(r.s().mode); expect(m.id).not.toBe(was); expect(m.need).toBe(2); if (m.edge) expect(place(r.s().place).room).toBeFalsy(); was = m.id } }
+})
+test('the home server only writes: name and jokes from the AI, the shape from the words, also at the second try', async () => {
+  let n = 0; const say = (object: string) => async () => ({ response: n++ % 2 ? JSON.stringify({ name: 'Toast Malone', line: 'x', kill: 'y', idea: 7, object, moves: ['slam', 'chop'], effect: 'fire', weight: 6 }) : 'prediction aborted' })
+  const w = clean(await quick('a shovel', say('shovel')), 'a shovel'); expect(n).toBe(2); expect(w.name).toBe('Toast Malone'); expect(w.effect).toBe('fire'); expect(w.moves).toEqual(['slam', 'chop']); expect(w.parts.length).toBeGreaterThan(2)
+  const raw = await quick('my divorce', say('briefcase')) as { weapon: { base: string } }; expect(raw.weapon.base).toBe('briefcase'); const raw2 = await quick('a shovel', say('banana')) as { weapon: { base: string } }; expect(raw2.weapon.base).toBe('shovel')
 })
 test('everyone sees which AI builds what, and a slow one gets more time', async () => {
   let now = 0, say!: (by: string) => void; const last: Record<string, State> = {}, g = new Game('ABCD', (t, m: ToClient) => { if (m.t === 'state') last[t] = m.s }, (_, f) => { say = f; return new Promise(() => 0) }, () => now), s = () => last.aaaaaaaa, pass = (ms: number) => { now += ms; g.tick() }

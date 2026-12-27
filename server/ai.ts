@@ -1,6 +1,7 @@
 // Asks the AI to turn a few typed words into a weapon. Free on Cloudflare up to a daily amount; when that runs out, the caller falls back to the ready-made ones.
 import { ANIMALS, BACKS, BASES, HATS, SHIELDS, THINGS, find, known } from '../shared/kit.ts'
 import { EFFECTS, MATS, MOVES, PIECES, SHAPES, SPELLS } from '../shared/weapon.ts'
+import { wordy } from './words.ts'
 /** The first has the best ideas but uses about seven times as much (440 of 10,000 neurons per answer) of the free daily amount, so a room gets a limited number of those. */
 export const BEST = '@cf/qwen/qwen3.8-27b', MODEL = '@cf/google/gemma-4-26b-a4b-it'
 export interface Ai { run(model: string, input: unknown): Promise<unknown> }
@@ -159,6 +160,17 @@ export function refs(text: string, weapon: boolean, max = 3): string {
   }
   for (let i = 0; i < l.length; i++) for (const n of [(l[i] + (l[i + 1] ?? '')), l[i]]) { const b = weapon && Object.hasOwn(BASES, n) ? { key: n, v: BASES[n] } : weapon ? find(n, BASES) : null, t = known(n); if (b) tell(b.key, b.v.colors, b.v.bits(), true); else if (t) tell(t.key, t.v[0], t.v[1](), false) }
   return out.size ? `\nHow the real things are built, in the right measurements. Start from these numbers, but make your own version: join them into one object, use the colors and materials of the description, change shapes, add the missing parts and the funny details.\n${[...out.values()].join('\n')}` : ''
+}
+/** For the home server. It has no graphics card: a small model there writes good jokes in 10 seconds, but takes minutes to draw and draws boxes. So it only writes, and the shape is built from the typed words (words.ts). */
+export const TINY = `You write for a comedy robot arena game. The player types anything, that is their weapon. Answer with one JSON object, nothing else:
+{"name": a funny pun on the player's own words, up to 30 characters, "line": one dry joke about it, under 80 characters, "kill": how the victim died, to follow "Bob was", under 40 characters, "idea": 1 (boring) to 10 (brilliant), "object": the one everyday thing they would hold, a plain noun, "moves": 3 of slash chop stab spin uppercut slam dive throw yank guard, that fit how it would hurt, "effect": none fire ice electric explode poison swarm goo loud or bounce, only if the words suggest it, "temper": rage calm sneaky showoff brute or coward, "weight": 1 to 10, "sharp": 0 (pillow) to 10 (razor)}
+Example "divorce lawyer": {"name":"Alimony Hammer","line":"Bills by the minute, including this one.","kill":"settled out of court","idea":8,"object":"briefcase","moves":["slam","chop","throw"],"effect":"none","temper":"calm","weight":6,"sharp":2}`
+export async function quick(text: string, run: (r: Ask) => Promise<unknown>): Promise<unknown> {
+  const go = async () => { const o = read(await run({ ...ask(text), messages: [{ role: 'system', content: TINY }, { role: 'user', content: JSON.stringify(text) }] })) as Record<string, any>; if (typeof o?.name !== 'string' || !o.name) throw new Error('no idea'); return o }
+  const o = await go().catch(go), thing = typeof o.object === 'string' ? o.object.toLowerCase().slice(0, 40) : '', typed = text.replace(/ \(it must also clearly fit.*$/, ''), own = wordy(typed) as Record<string, any>
+  // "my ex's lawyer" is nothing the game can build, the briefcase the AI thought of is.
+  const w = known(own.weapon.base) || Object.hasOwn(BASES, own.weapon.base) && own.weapon.base !== 'fist' || !thing ? own : wordy(`${thing} ${typed}`) as Record<string, any>, gun = !!w.weapon.ammo, pick = (k: string) => (o[k] === undefined ? {} : { [k]: o[k] })
+  return { ...w, ...pick('name'), ...pick('line'), ...pick('kill'), ...pick('idea'), weapon: { ...w.weapon, ...(gun ? {} : pick('moves')), ...pick('temper'), ...pick('weight'), ...pick('sharp'), ...(w.weapon.effect === 'none' ? pick('effect') : {}) } }
 }
 /** Invents and draws a weapon in two steps. The parts box is not used: what a drawing lacks is asked for once more. */
 export async function create(text: string, run: (r: Ask) => Promise<unknown>): Promise<unknown> {
