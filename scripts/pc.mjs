@@ -2,8 +2,8 @@
 import { chromium } from 'playwright-core'
 import fs from 'node:fs'
 import { create } from '../server/ai.ts'
-const K = fs.readFileSync('../../../Sync/Dumb Weapons AI/key.txt', 'utf8').trim(), TAG = process.env.TAG ?? 'pc', all = process.env.FROM ? JSON.parse(fs.readFileSync(process.env.FROM, 'utf8')) : []
-if (!all.length) for (const q of process.argv.slice(2)) { const t = Date.now(); try { const run = async (m) => { const r = await fetch('https://dumbweapons.nanotechservices.workers.dev/helper', { method: 'POST', headers: { Authorization: 'Bearer ' + K }, body: JSON.stringify(m.messages) }); return { response: await r.text() } }; all.push({ q, out: await create(q, run), ms: Date.now() - t }) } catch (e) { all.push({ q, ms: Date.now() - t, err: String(e) }) } }
+const used = new Set(), K = fs.readFileSync('../../../Sync/Dumb Weapons AI/key.txt', 'utf8').trim(), TAG = process.env.TAG ?? 'pc', all = process.env.FROM ? JSON.parse(fs.readFileSync(process.env.FROM, 'utf8')) : []
+if (!all.length) for (const q of process.argv.slice(2)) { const t = Date.now(); try { const run = async (m) => { const r = await fetch('https://dumbweapons.nanotechservices.workers.dev/helper', { method: 'POST', headers: { Authorization: 'Bearer ' + K }, body: JSON.stringify({ messages: m.messages, model: process.env.MODEL, wait: 110 }) }); used.add(r.headers.get('x-model')); return { response: await r.text() } }; all.push({ q, out: await create(q, run), ms: Date.now() - t }) } catch (e) { all.push({ q, ms: Date.now() - t, err: String(e) }) } }
 fs.writeFileSync(`shots/${TAG}.json`, JSON.stringify(all))
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] }), p = await b.newPage({ viewport: { width: 640, height: 520 } })
 p.on('pageerror', (e) => console.log('ERR', e.message)); await p.goto('http://localhost:4199/?lab'); await p.waitForFunction(() => window.view)
@@ -13,4 +13,4 @@ const n = all.length, url = await p.evaluate(async (all) => {
   return c.toDataURL('image/jpeg', .88)
 }, all)
 fs.writeFileSync(`shots/${TAG}.jpg`, Buffer.from(url.split(',')[1], 'base64')); await b.close()
-for (const r of all) console.log(r.q, '|', r.ms, 'ms |', r.err ?? `${r.out.name} | ${r.out.line} | ${r.out.kill} | base ${r.out.weapon?.base ?? 'sculpted ' + r.out.weapon?.model?.length} with ${JSON.stringify(r.out.weapon?.with ?? [])} ammo ${r.out.weapon?.ammo} make ${Object.keys(r.out.make ?? {})} ${r.out.weapon?.moves} ${r.out.weapon?.effect}`)
+console.log('made by', ...used); for (const r of all) console.log(r.q, '|', r.ms, 'ms |', r.err ?? `${r.out.name} | ${r.out.line} | ${r.out.kill} | base ${r.out.weapon?.base ?? 'sculpted ' + r.out.weapon?.model?.length} with ${JSON.stringify(r.out.weapon?.with ?? [])} ammo ${r.out.weapon?.ammo} make ${Object.keys(r.out.make ?? {})} ${r.out.weapon?.moves} ${r.out.weapon?.effect}`)

@@ -7,9 +7,12 @@ $single = New-Object Threading.Mutex($false, 'DumbWeaponsAI')
 try { if (-not $single.WaitOne(0)) { exit } } catch [Threading.AbandonedMutexException] { }
 $log = "$PSScriptRoot\helper.log"; $utf = New-Object Text.UTF8Encoding $false
 function Write-Note($t) { try { if ((Test-Path $log) -and (Get-Item $log).Length -gt 200kb) { Remove-Item $log } ; [IO.File]::AppendAllText($log, "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $t`r`n", $utf) } catch { } }
-function Get-Answer($messages) {
-  $body = @{ model = $Model; messages = $messages; stream = $false; think = $false; format = 'json'; keep_alive = '10m'; options = @{ temperature = 0.7; num_ctx = 8192; num_predict = 3200 } } | ConvertTo-Json -Depth 8 -Compress
-  $r = [Net.HttpWebRequest]::Create("$Ollama/api/chat"); $r.Method = 'POST'; $r.ContentType = 'application/json'; $r.Timeout = 60000; $r.ReadWriteTimeout = 60000; $r.Proxy = $null
+# The game may ask for one of these by name, if it is installed. Anything else gets the normal model.
+$known = 'gemma4:12b', 'gpt-oss:20b'
+function Get-Model($want) { if ($want -and $known -contains $want) { try { if ((Invoke-RestMethod "$Ollama/api/tags" -TimeoutSec 5).models.name -contains $want) { return $want } } catch { } }; $Model }
+function Get-Answer($messages, $use) {
+  $body = @{ model = $use; messages = $messages; stream = $false; think = $(if ($use -like 'gpt-oss*') { 'low' } else { $false }); format = 'json'; keep_alive = '10m'; options = @{ temperature = 0.7; num_ctx = 8192; num_predict = 3200 } } | ConvertTo-Json -Depth 8 -Compress
+  $r = [Net.HttpWebRequest]::Create("$Ollama/api/chat"); $r.Method = 'POST'; $r.ContentType = 'application/json'; $r.Timeout = 110000; $r.ReadWriteTimeout = 110000; $r.Proxy = $null
   $b = $utf.GetBytes($body); $s = $r.GetRequestStream(); $s.Write($b, 0, $b.Length); $s.Close()
   $a = $r.GetResponse(); $t = (New-Object IO.StreamReader($a.GetResponseStream(), $utf)).ReadToEnd(); $a.Close(); ($t | ConvertFrom-Json).message.content
 }
@@ -29,8 +32,9 @@ while ($true) {
       $part.Write($buf, 0, $got.Count)
       if ($got.EndOfMessage) {
         $job = $utf.GetString($part.ToArray()) | ConvertFrom-Json; $part.SetLength(0); $clock = [Diagnostics.Stopwatch]::StartNew()
-        try { $text = Get-Answer $job.messages; Write-Note "made one in $([math]::Round($clock.Elapsed.TotalSeconds, 1)) s" } catch { $text = ''; Write-Note "Ollama: $($_.Exception.Message)" }
-        Send-Text $ws (@{ id = $job.id; text = [string]$text } | ConvertTo-Json -Compress)
+        $use = Get-Model $job.model
+        try { $text = Get-Answer $job.messages $use; Write-Note "made one in $([math]::Round($clock.Elapsed.TotalSeconds, 1)) s with $use" } catch { $text = ''; Write-Note "Ollama: $($_.Exception.Message)" }
+        Send-Text $ws (@{ id = $job.id; text = [string]$text; model = $use } | ConvertTo-Json -Compress)
       }
       $task = $ws.ReceiveAsync((New-Object ArraySegment[byte] (, $buf)), [Threading.CancellationToken]::None)
     }

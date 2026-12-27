@@ -5,6 +5,8 @@ import { forge, create, type Ai } from './ai.ts'
 import type { ToClient, ToServer } from '../shared/net.ts'
 type Space = { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Request): Promise<Response> } }
 interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string }
+/** What the owner's PC should use. If it doesn't have it, it takes gemma4:12b. */
+const PC_MODEL = 'gemma4:12b'
 const IDLE = 30 * 60_000
 export class Room extends DurableObject<Env> {
   game: Game | null = null; sockets = new Map<string, WebSocket>(); touched = 0; timer: ReturnType<typeof setInterval> | null = null
@@ -49,27 +51,27 @@ async function build(env: Env, text: string): Promise<unknown> {
 }
 async function local(env: Env, text: string): Promise<unknown> {
   try {
-    const run = async (q: { messages: unknown }) => { const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify(q.messages) })); if (!r.ok) throw new Error(await r.text()); return { response: await r.text() } }
+    const run = async (q: { messages: unknown }) => { const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify({ messages: q.messages, model: PC_MODEL }) })); if (!r.ok) throw new Error(await r.text()); return { response: await r.text() } }
     return await create(text, run)
   } catch (e) { console.warn('helper', String(e)) }
   return null
 }
 /** The PC calls in and waits for work, so nothing on the home network has to be open. */
 export class Helper extends DurableObject<Env> {
-  ws: WebSocket | null = null; heard = 0; n = 0; last: object = {}; since = 0; jobs = new Map<number, (s: string | null) => void>()
+  ws: WebSocket | null = null; heard = 0; n = 0; last: object = {}; since = 0; used = ''; jobs = new Map<number, (s: string | null) => void>()
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get('Upgrade') === 'websocket') {
       const [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept(); try { this.ws?.close(4002, 'replaced') } catch { /* gone */ } this.ws = ws; this.heard = this.since = Date.now()
-      ws.addEventListener('message', (e) => { this.heard = Date.now(); if (typeof e.data !== 'string' || e.data.length > 40_000) return; try { const m = JSON.parse(e.data) as { id?: number; text?: string }; if (typeof m.id === 'number') this.jobs.get(m.id)?.(typeof m.text === 'string' && m.text ? m.text : null) } catch { /* not ours */ } })
+      ws.addEventListener('message', (e) => { this.heard = Date.now(); if (typeof e.data !== 'string' || e.data.length > 40_000) return; try { const m = JSON.parse(e.data) as { id?: number; text?: string; model?: string }; if (typeof m.model === 'string') this.used = m.model.slice(0, 40); if (typeof m.id === 'number') this.jobs.get(m.id)?.(typeof m.text === 'string' && m.text ? m.text : null) } catch { /* not ours */ } })
       const bye = () => { if (this.ws !== ws) return; this.ws = null; for (const f of this.jobs.values()) f(null) }; ws.addEventListener('close', bye); ws.addEventListener('error', bye)
       return new Response(null, { status: 101, webSocket: client } as ResponseInit)
     }
     if (req.method === 'GET') return Response.json({ on: !!this.ws && Date.now() - this.heard < 50_000, since: this.since && new Date(this.since).toISOString(), heard: this.heard && new Date(this.heard).toISOString(), jobs: this.n, last: this.last })
     // It says hello every 20 seconds. No hello: the PC is asleep or off.
     if (!this.ws || Date.now() - this.heard > 50_000) return new Response('off', { status: 503 })
-    const id = ++this.n, from = Date.now(), messages = JSON.parse(await req.text()) as unknown
-    const text = await new Promise<string | null>((done) => { const t = setTimeout(() => done(null), 25_000); this.jobs.set(id, (s) => { clearTimeout(t); done(s) }); try { this.ws!.send(JSON.stringify({ id, messages })) } catch { clearTimeout(t); done(null) } }); this.jobs.delete(id); this.last = { at: new Date(from).toISOString(), ms: Date.now() - from, size: text?.length ?? 0, text: text?.slice(0, 1500) ?? null }
-    return text ? new Response(text) : new Response('no answer', { status: 503 })
+    const id = ++this.n, from = Date.now(), q = JSON.parse(await req.text()) as { messages: unknown; model?: string; wait?: number } | unknown[], { messages, model, wait = 25 } = Array.isArray(q) ? { messages: q } : q; this.used = ''
+    const text = await new Promise<string | null>((done) => { const t = setTimeout(() => done(null), Math.min(120, Number(wait) || 25) * 1000); this.jobs.set(id, (s) => { clearTimeout(t); done(s) }); try { this.ws!.send(JSON.stringify({ id, messages, model })) } catch { clearTimeout(t); done(null) } }); this.jobs.delete(id); this.last = { at: new Date(from).toISOString(), ms: Date.now() - from, model: this.used, size: text?.length ?? 0, text: text?.slice(0, 1500) ?? null }
+    return text ? new Response(text, { headers: { 'x-model': this.used || 'old helper' } }) : new Response('no answer', { status: 503 })
   }
 }
 export default { async fetch(req: Request, env: Env): Promise<Response> {
