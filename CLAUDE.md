@@ -8,6 +8,7 @@
 - `node scripts/fights.mjs [fights] [players]`: fight length, wins per weapon, ways to die, without drawing. Run after changing numbers in `sim.ts` or `weapon.ts`.
 - `node scripts/look.mjs name 0,10 seed 2,die,+0.5 [phone]`: pictures of a fight with preset weapons (needs `npx vite preview --port 4199`). `scripts/sheet.mjs` puts pictures side by side. `scripts/pictures.mjs` remakes the icon and link card.
 - `node scripts/fights.mjs 1 2 each`: how long fights last with each twist. `node scripts/leak.mjs`: many fights in one page, shows if anything is left behind. `look.mjs name 0,1,2,3 150 show`: robots with their loadout; then come twists and a place (`- roomba,dark lake`, `""` for no twist). `fights.mjs 1 2 places`: length per place. `robots.mjs`: 12 robots in one picture.
+- `node --experimental-strip-types scripts/pc.mjs "idea"`: pictures of what the PC makes, free (FROM=file shows saved answers again). `node scripts/speed.mjs pc lake`: where a frame's time goes; another game tab open makes it useless.
 - AI lab: `npx wrangler dev -c scripts/lab/wrangler.toml --port 5200`, then `node scripts/weapons.mjs "idea"` (pictures) or `node scripts/lab/try.mjs model "idea"` (compare models).
 
 - `node scripts/fights.mjs moves 0/4` (to 3/4, at the same time): wins of every attack and personality against the same opponents. `node scripts/speed.mjs [phone]`: draw calls and time per frame.
@@ -19,11 +20,13 @@
 - `shared/places.ts`: 8 places (size, gravity, grip, room or platform), drawn in `src/render/places.ts`; hazards in `sim.ts` (`hazards`). `shared/look.ts`: a player's robot (head, body, face, finish, colors, dance), chosen in `src/builder.tsx`, saved on the device.
 - Phases: lobby, pick (vote on 5 twists), type, forge, fight, over. One twist per round, the next one replaces it.
 - `src/tv.tsx`: the big screen, `/?tv` or `/?tv=CODE`. It joins as a watcher (`watch` in `game.ts`): no seat, sees every state. While it has sound, the game window in the same browser is silent and draws less (BroadcastChannel).
-- `server/ai.ts`: prompt and models (Qwen first, 8 answers per room, then Gemma; about 440 and 60 neurons each). `game.ts`: room logic, tested without Cloudflare. `worker.ts`: Cloudflare side, plus `Helper`, the line to the owner's PC.
+- `server/ai.ts`: prompts and models. The owner's PC answers first with `SMALL` (picks box models by name, small models can't place shapes); the cloud (Gemma with `SMALL`, then Qwen with `SYSTEM`) only when the PC is off, wrong or over 14 s. 10,000 free neurons a day: about 60 and 440 each. `words.ts`: no AI at all, builds from the typed words, never a random weapon. `game.ts`: room logic, tested without Cloudflare. `worker.ts`: Cloudflare side, plus `Helper`, the line to the owner's PC.
 - `helper/`: runs on a PC with a good graphics card. Connects out to `/helper` with a key, answers through Ollama. If it is off, slow or wrong, the cloud model answers.
 - `src/render/`: `view.ts` (events to gore, slow motion, camera), `models.ts` (shapes), `robot.ts` (robots from a `Look`, armor plates, faces), `spells.ts` (runes, black holes, beams), `props.ts` (vacuum, mines, anvils, furniture, balls, saws), `stuff.ts` (one material: blood, burns, frost), `gore.ts`, `chamber.ts` (arena: `paint()` draws the platform and barrier surfaces once into textures, `mirror()` the floor's shine), `post.ts` (glow, automatic detail).
 
 ## Rules
+- `keep()` in `sim.ts` holds every piece inside the walls and under 4.6 m; anything new that moves goes through it. Playback speed is `PACE` in `view.ts`.
+- Drawing is limited to 60 a second (`main.tsx`); detail starts lower on built-in graphics and adapts both ways (`post.ts`).
 - Every screen simulates the fight itself, so `sim.ts` may only use + - * / and Math.sqrt/abs/min/max/floor. No Math.sin, no Math.random, no time, and nothing from the drawing side may change it.
 - A new twist goes in `twists.ts`, `sim.ts` and `src/icons.tsx`.
 - A new place goes in `places.ts` (shared and render: `GROUND` plus a method with its id) and `sim.ts` if it has hazards.

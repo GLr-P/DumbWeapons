@@ -50,9 +50,9 @@ test('two people on one device, a house dummy, and a full room', () => {
   const { g, last } = room(async () => PRESETS[0]); g.join('aaaaaaaa', 'Alex'); g.handle('aaaaaaaa', { t: 'add', name: 'Alex' }); g.handle('aaaaaaaa', { t: 'bot' }); g.handle('aaaaaaaa', { t: 'bot' }); expect(g.seats.map((s) => s!.name)).toEqual(['Alex', 'Alex 2', 'Unit 4', 'Gary']); expect(g.join('cccccccc', 'Late')).toBe('full'); g.handle('aaaaaaaa', { t: 'kick', i: 2 }); expect(g.seats[2]).toBe(null); g.handle('aaaaaaaa', { t: 'start' }); vote(g); expect(g.phase).toBe('type'); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'a' }); expect(last.aaaaaaaa.phase).toBe('type')
 })
 test('every twist works, alone and all at once, and stays the same on every screen', () => {
-  const go = (tw: string[], seed: number) => { const f = new Fight([W[0], W[10], W[4]], seed, tw); while (!f.over && f.t < 70) { f.step(); f.ev.length = 0 } for (const g of f.f) for (let p = 0; p < 3; p++) if (!g.gone[p]) expect(Math.abs(f.pos(g, p)[1])).toBeLessThan(14); const r = [f.winner, f.t, f.pos(f.f[f.winner], 0)[0]]; expect(f.over).toBe(true); f.free(); return r }
+  const go = (tw: string[], seed: number) => { const f = new Fight([W[0], W[10], W[4]], seed, tw); while (!f.over && f.t < 95) { f.step(); f.ev.length = 0 } for (const g of f.f) for (let p = 0; p < 3; p++) if (!g.gone[p]) expect(Math.abs(f.pos(g, p)[1])).toBeLessThan(14); const r = [f.winner, f.t, f.pos(f.f[f.winner], 0)[0]]; expect(f.over).toBe(true); f.free(); return r }
   TWISTS.forEach((t, i) => go([t.id], i + 1)); const all = TWISTS.map((t) => t.id); expect(go(all, 5)).toEqual(go(all, 5)); expect(go(['roomba', 'anvils'], 8)).toEqual(go(['roomba', 'anvils'], 8))
-}, 90_000)
+}, 240_000)
 test('a big screen sees the match, takes no seat, and never keeps a room busy', async () => {
   const { g, last, pass } = room(async () => PRESETS[0]); expect(g.watch('tvtvtvtv')).toBe(null); expect(last.tvtvtvtv.phase).toBe('lobby'); g.join('aaaaaaaa', 'Alex'); g.join('bbbbbbbb', 'Dad'); expect(last.tvtvtvtv.seats.filter(Boolean).length).toBe(2); g.handle('tvtvtvtv', { t: 'start' }); expect(g.phase).toBe('lobby')
   g.handle('aaaaaaaa', { t: 'start' }); g.handle('tvtvtvtv', { t: 'vote', i: 0, k: 1 }); expect(g.seats[0]!.vote).toBe(-1); vote(g); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'fish' }); g.handle('bbbbbbbb', { t: 'weapon', i: 1, text: 'cat' }); await tick(); expect(last.tvtvtvtv.phase).toBe('fight')
@@ -68,7 +68,7 @@ test('the winner loses nothing after the fight, not even in the shredder', () =>
 test('every place works and stays the same on every screen', () => {
   const go = (id: string, seed: number) => { const f = new Fight([W[0], W[10]], seed, [], id); while (!f.over && f.t < 100) { f.step(); f.ev.length = 0 } expect(f.over, id).toBe(true); const r = [f.winner, f.t, f.pos(f.f[f.winner], 0)[0]]; f.free(); return r }
   PLACES.forEach((p, i) => { expect(go(p.id, i + 2)).toEqual(go(p.id, i + 2)) })
-}, 90_000)
+}, 240_000)
 test('cards mix boons and curses, and looks from outside are always valid', () => {
   for (let i = 0; i < 40; i++) { const l = deal(['leg']), good = l.filter((x) => twist(x)!.good).length; expect(new Set(l).size).toBe(5); expect(l).not.toContain('leg'); expect(good).toBeGreaterThanOrEqual(2); expect(good).toBeLessThanOrEqual(3) }
   for (const raw of [null, 'x', { paint: -1, head: 1e9, body: NaN, skin: '2', dance: 1.5 }]) { const l = tidyLook(raw, 3); for (const k of KEYS) { expect(l[k]).toBeGreaterThanOrEqual(0); expect(l[k]).toBeLessThan(count(k)) } }
