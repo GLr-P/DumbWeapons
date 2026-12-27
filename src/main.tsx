@@ -5,18 +5,21 @@ import { render } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { ready } from '../shared/sim.ts'
 import { PRESETS } from '../shared/presets.ts'
-import { clean, type Weapon } from '../shared/weapon.ts'
+import { clean, trim, type Weapon } from '../shared/weapon.ts'
 import { TWISTS, some, twist } from '../shared/twists.ts'
 import { Icon } from './icons.tsx'
 import { FIGHT_SECONDS, WINS, SEATS, type State } from '../shared/net.ts'
-import { COLORS, View } from './render/view.ts'
-import { Link, myName, newCode, saveName } from './net.ts'
+import { hue, View } from './render/view.ts'
+import { place, PLACES } from '../shared/places.ts'
+import { random, tidyLook, type Look } from '../shared/look.ts'
+import { Builder } from './builder.tsx'
+import { Link, myLook, myName, newCode, saveLook, saveName } from './net.ts'
 import { openTv, Remote, Score, shareSound, TV, tvCode, TvLobby } from './tv.tsx'
 import { setSound, sfx, soundOn, wake } from './sfx.ts'
 
 const IDEAS = ['a pizza shield and a meatball gun', 'knight armor made of toast', 'a wizard who summons couches', 'two chainsaws and a pet crab', 'laser eyes and a cape', 'a raccoon that throws trash', 'a goose on a rope', 'my ex\'s car keys', 'a trombone full of bees', 'frozen lasagna', 'a very angry printer', 'grandma\'s chandelier', 'a bag of loose teeth', 'the concept of Monday', 'a shotgun that fires crabs', 'wet spaghetti whip', 'a haunted toilet seat', 'nunchucks made of baguettes', 'a printer cartridge launcher', 'an unpaid parking ticket', 'a leaf blower full of gravel']
 const WHY: Record<string, string> = { full: 'That room is full.', busy: 'They\'re in the middle of a match. Try again when it ends.', removed: 'You were removed from the room.', idle: 'The room closed because nothing happened for a while.', lost: 'Lost the connection to the room.', elsewhere: 'You opened this room somewhere else.' }
-const HOW: Record<string, string> = { beheaded: 'lost their head', halved: 'was cut in half', popped: 'popped', exploded: 'is everywhere now', shattered: 'shattered', 'bled out': 'ran out of blood', burned: 'burned to a crisp', poisoned: 'was poisoned', stung: 'was stung to death', shredded: 'fell in the shredder', beaten: 'was beaten flat' }
+const HOW: Record<string, string> = { beheaded: 'lost their head', halved: 'was cut in half', popped: 'popped', exploded: 'is everywhere now', shattered: 'shattered', 'bled out': 'ran out of blood', burned: 'burned to a crisp', poisoned: 'was poisoned', stung: 'was stung to death', beaten: 'was beaten flat' }
 
 let view: View, attract = true
 interface Kill { text: string; id: number }
@@ -24,12 +27,12 @@ interface Scene { stage: 'none' | 'show' | 'fight'; at: number }
 function demo() {
   if (!view) return
   const l = [...PRESETS].sort(() => Math.random() - 0.5).slice(0, 2 + Math.floor(Math.random() * 3)); view.quiet = true; view.onKill = null; view.onEnd = () => setTimeout(() => attract && demo(), 2200)
-  view.start(l.map((p) => clean(p, p.name)), l.map((_, i) => i), Math.floor(Math.random() * 1e9), some(TWISTS.map((t) => t.id), Math.floor(Math.random() * 3)))
+  view.start(l.map((p) => clean(p, p.name)), l.map(random), Math.floor(Math.random() * 1e9), some(TWISTS.map((t) => t.id), Math.floor(Math.random() * 2)), some(PLACES, 1)[0].id)
 }
 const Pips = ({ n }: { n: number }) => <span class="pips" aria-label={`${n} wins`}>{Array.from({ length: WINS }, (_, i) => <i class={i < n ? 'on' : ''} />)}</span>
 
 function App() {
-  const [room, setRoom] = useState<string | null>(null), [s, setS] = useState<State | null>(null), [me, setMe] = useState<number[]>([]), [lost, setLost] = useState(false), [error, setError] = useState(''), [name, setName] = useState(myName()), [code, setCode] = useState(''), [sound, setSnd] = useState(soundOn())
+  const [room, setRoom] = useState<string | null>(null), [s, setS] = useState<State | null>(null), [me, setMe] = useState<number[]>([]), [lost, setLost] = useState(false), [error, setError] = useState(''), [name, setName] = useState(myName()), [code, setCode] = useState(''), [sound, setSnd] = useState(soundOn()), [look, setLook] = useState<Look>(myLook), [dress, setDress] = useState<number | null>(null)
   const invited = useRef(/^[A-Za-z]{4}$/.test(new URLSearchParams(location.search).get('r') ?? '') ? new URLSearchParams(location.search).get('r')!.toUpperCase() : null), link = useRef<Link | null>(null), solo = useRef(false)
   const [scene, setScene] = useState<Scene>({ stage: 'none', at: 0 }), [kills, setKills] = useState<Kill[]>([]), [seen, setSeen] = useState(0), latest = useRef<State | null>(null), played = useRef(''), timers = useRef<ReturnType<typeof setTimeout>[]>([])
   latest.current = s
@@ -49,16 +52,20 @@ function App() {
     played.current = key; stopTimers(); attract = false; setKills([]); const ids = s.seats.flatMap((x, i) => (x && s.weapons[i] ? [i] : [])), ws = ids.map((i) => s.weapons[i]!), round = s.round, names = s.seats.map((x) => x?.name ?? ''), { seed } = s
     const later = (f: () => void, ms: number) => timers.current.push(setTimeout(f, Math.max(0, ms - gone))), each = 4800, late = FIGHT_SECONDS * 1000 - s.left, gone = late > 1500 ? late : 0
     view.end(); view.quiet = false
-    ids.forEach((id, k) => (k + 1) * each > gone && later(() => { view.show(s.weapons[id]!, s.seats[id]?.color ?? 0); setScene({ stage: 'show', at: id }); sfx.show() }, k * each))
+    ids.forEach((id, k) => (k + 1) * each > gone && later(() => { view.show(s.weapons[id]!, tidyLook(s.seats[id]?.look, id), s.place, id); setScene({ stage: 'show', at: id }); sfx.show() }, k * each))
     later(() => {
-      let n = 0; view.unshow(); view.onKill = (i, by, how) => { const v = names[ids[i]], w = by >= 0 && how !== 'shredded' ? ws[by] : null; setKills((l) => [...l, { id: n++, text: w ? `${v} was ${w.kill}` : `${v} ${HOW[how] ?? 'died'}` }].slice(-3)) }
+      let n = 0; view.unshow(); view.onKill = (i, by, how) => { const v = names[ids[i]], w = by >= 0 && how !== 'shredded' && how !== 'revive' ? ws[by] : null; setKills((l) => [...l, { id: n++, text: w ? `${v} was ${w.kill}` : `${v} ${how === 'shredded' ? place(s.place).fell : how === 'revive' ? 'got back up' : HOW[how] ?? 'died'}` }].slice(-3)) }
       view.onEnd = (w) => { sfx.win(); setSeen(round); link.current?.send({ t: 'done', round, winner: ids[w] }) }
-      view.start(ws, ids.map((i) => names[i] ? s.seats[i]!.color : 0), seed, s.twists); sfx.fight(); setScene({ stage: 'fight', at: 0 })
+      view.start(ws, ids.map((i) => tidyLook(s.seats[i]?.look, i)), seed, s.twists, s.place); sfx.fight(); setScene({ stage: 'fight', at: 0 })
     }, ids.length * each)
   }, [key])
   useEffect(() => { if (s?.phase === 'pick' || s?.phase === 'type' || s?.phase === 'lobby') { stopTimers(); setScene({ stage: 'none', at: 0 }); if (!attract) { view.end() } } if (s?.phase === 'lobby' && !attract) { attract = true; demo() } }, [s?.phase, s?.round])
   useEffect(() => { const f = () => { if (!document.hidden) wake() }; document.addEventListener('visibilitychange', f); return () => document.removeEventListener('visibilitychange', f) }, [])
 
+  // The dressing room takes the stage from the demo fight.
+  const dressed = dress === null ? null : dress < 0 ? look : s?.seats[dress]?.look ?? null, closed = () => { setDress(null); if (attract) demo() }
+  useEffect(() => { if (dress !== null && (!dressed || (s && s.phase !== 'lobby'))) setDress(null) }, [s?.phase, !dressed])
+  const wear = (l: Look) => { if (dress === null) return; if (dress < 0 || dress === me[0]) { saveLook(l); setLook(l) } if (dress >= 0) link.current?.send({ t: 'look', i: dress, look: l }) }
   const menu = !room || s?.phase === 'lobby' ? 2 : s?.phase === 'pick' || s?.phase === 'type' || s?.phase === 'forge' ? 1 : 0
   useEffect(() => { const f = () => { if (view) view.aside = menu === 2 ? (innerWidth < 620 ? [0, 0.27] : [0.15, 0]) : menu ? [0, 0.1] : [0, 0] }; f(); const t = setInterval(f, 500); return () => clearInterval(t) }, [menu])
   const over = s?.phase === 'over' && (scene.stage !== 'fight' || seen === s.round || !view.fight), champ = over && s!.seats.some((x) => x && x.wins >= WINS)
@@ -67,11 +74,13 @@ function App() {
     {lost && room && <div class="lost">Reconnecting</div>}
     {TV && <Remote />}
     {TV && error && <main class="home"><h1>Dumb<br />Weapons</h1><p class="lead">{error}</p><button class="go" onClick={() => cast(room ?? newCode())}>Open it again</button></main>}
-    {!room && !TV && <main class="home">
+    {dress !== null && dressed && <Builder key={dress} view={view} start={dressed} number={Math.max(0, dress)} name={dress < 0 ? name.trim() || 'Your robot' : s?.seats[dress]?.name ?? ''} change={wear} done={closed} />}
+    {dress === null && !room && !TV && <main class="home">
       <h1>Dumb<br />Weapons</h1>
       <p class="lead">Type a weapon, shield, armor, pet or spell. The AI builds it. Your robot fights with it.</p>
       <form onSubmit={(e) => { e.preventDefault(); enter(invited.current ?? newCode()) }}>
         <label for="n">Your name</label><input id="n" value={name} maxLength={14} autoComplete="off" onInput={(e) => setName(e.currentTarget.value)} />
+        <button type="button" class="mine" onClick={() => { wake(); attract = true; setDress(-1) }}><i style={{ background: hue(look) }} />Customize your robot</button>
         <button class="go" type="submit">{invited.current ? `Join room ${invited.current}` : 'Make a room'}</button>
       </form>
       {!invited.current && <div class="alt"><button onClick={() => enter(newCode(), true)}>Play alone</button><form onSubmit={(e) => { e.preventDefault(); if (/^[A-Za-z]{4}$/.test(code)) enter(code.toUpperCase()); else setError('A room code is 4 letters.') }}><input aria-label="Room code" placeholder="Room code" value={code} maxLength={4} autoComplete="off" autoCapitalize="characters" onInput={(e) => setCode(e.currentTarget.value)} /><button type="submit">Join</button></form></div>}
@@ -80,11 +89,11 @@ function App() {
     </main>}
     {room && !s && !error && <main class="home"><p class="lead">Opening the room</p></main>}
     {TV && s?.phase === 'lobby' && <TvLobby s={s} />}
-    {!TV && s?.phase === 'lobby' && <Lobby s={s} me={me} send={(m) => link.current?.send(m)} out={() => out()} />}
+    {!TV && dress === null && s?.phase === 'lobby' && <Lobby s={s} me={me} dress={setDress} send={(m) => link.current?.send(m)} out={() => out()} />}
     {s?.phase === 'pick' && <Pick s={s} me={me} key={'p' + s.round} send={(m) => link.current?.send(m)} />}
     {s?.phase === 'type' && <Type s={s} me={me} key={s.round} send={(m) => link.current?.send(m)} />}
-    {s?.phase === 'forge' && <section class="type"><h2>The AI is building</h2><ul class="wait">{s.seats.map((x) => x && <li style={{ '--c': COLORS[x.color] }}>{x.name}</li>)}</ul><div class="belt"><i /></div></section>}
-    {scene.stage === 'show' && s?.weapons[scene.at] && <Card key={scene.at} w={s.weapons[scene.at]!} name={s.seats[scene.at]?.name ?? ''} color={COLORS[s.seats[scene.at]?.color ?? 0]} />}
+    {s?.phase === 'forge' && <section class="type"><h2>The AI is building</h2><ul class="wait">{s.seats.map((x) => x && <li style={{ '--c': hue(x.look) }}>{x.name}</li>)}</ul><div class="belt"><i /></div></section>}
+    {scene.stage === 'show' && s?.weapons[scene.at] && <Card key={scene.at} w={s.weapons[scene.at]!} name={s.seats[scene.at]?.name ?? ''} color={hue(s.seats[scene.at]?.look)} />}
     {scene.stage === 'fight' && s && <Hud s={s} />}
     {scene.stage === 'fight' && !over && <div class="kills" aria-live="polite">{kills.map((k) => <p key={k.id}>{k.text}</p>)}</div>}
     {over && s && <section class="over">
@@ -96,25 +105,26 @@ function App() {
   </>
 }
 type Send = (m: import('../shared/net.ts').ToServer) => void
-function Lobby({ s, me, send, out }: { s: State; me: number[]; send: Send; out: () => void }) {
+function Lobby({ s, me, send, out, dress }: { s: State; me: number[]; send: Send; out: () => void; dress: (i: number) => void }) {
   const [copied, setCopied] = useState(false), [extra, setExtra] = useState<string | null>(null), url = `${location.origin}/?r=${s.code}`, n = s.seats.filter(Boolean).length, host = me.includes(s.host)
   const share = async () => { try { if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ title: 'Dumb Weapons', url }); else { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1800) } } catch { /* closed the share sheet */ } }
   return <main class="lobby">
     <header><h2>Room <b>{s.code}</b></h2><button onClick={share}>{copied ? 'Copied' : 'Send the link'}</button></header>
-    <ol>{Array.from({ length: SEATS }, (_, i) => { const x = s.seats[i]; return x ? <li key={i} style={{ '--c': COLORS[x.color] }}><i class="dot" /><b>{x.name}</b><small>{x.bot ? 'house robot' : i === s.host ? 'host' : me.includes(i) ? 'this device' : ''}</small>{(host || me.includes(i)) && i !== s.host && <button aria-label={`Remove ${x.name}`} onClick={() => send({ t: 'kick', i })}>Remove</button>}</li> : <li key={i} class="empty"><i class="dot" />Empty spot</li> })}</ol>
-    {n < SEATS && (extra === null ? <div class="adds"><button onClick={() => setExtra('')}>Add someone on this device</button>{host && <button onClick={() => send({ t: 'bot' })}>Add a house robot</button>}</div> : <form class="adds" onSubmit={(e) => { e.preventDefault(); if (extra.trim()) send({ t: 'add', name: extra }); setExtra(null) }}><input ref={(e) => { if (e && !extra) e.focus() }} aria-label="Their name" placeholder="Their name" maxLength={14} value={extra} onInput={(e) => setExtra(e.currentTarget.value)} /><button type="submit">Add</button></form>)}
+    <ol>{Array.from({ length: SEATS }, (_, i) => { const x = s.seats[i]; return x ? <li key={i} style={{ '--c': hue(x.look) }}><i class="dot" /><b>{x.name}</b><small>{x.bot ? 'house robot' : i === s.host ? 'host' : me.includes(i) ? 'this device' : ''}</small>{(me.includes(i) || (host && x.bot)) && <button aria-label={`Customize ${x.name}`} onClick={() => { wake(); dress(i) }}>Customize</button>}{(host || me.includes(i)) && i !== s.host && <button aria-label={`Remove ${x.name}`} onClick={() => send({ t: 'kick', i })}>Remove</button>}</li> : <li key={i} class="empty"><i class="dot" />Empty spot</li> })}</ol>
+    {n < SEATS && (extra === null ? <div class="adds"><button onClick={() => setExtra('')}>Add someone on this device</button>{host && <button onClick={() => send({ t: 'bot' })}>Add a house robot</button>}</div> : <form class="adds" onSubmit={(e) => { e.preventDefault(); if (extra.trim()) send({ t: 'add', name: extra, look: random() }); setExtra(null) }}><input ref={(e) => { if (e && !extra) e.focus() }} aria-label="Their name" placeholder="Their name" maxLength={14} value={extra} onInput={(e) => setExtra(e.currentTarget.value)} /><button type="submit">Add</button></form>)}
     {host ? <button class="go" disabled={n < 2} onClick={() => { wake(); send({ t: 'start' }) }}>{n < 2 ? 'Needs 2 fighters' : 'Start'}</button> : <p>{s.seats[s.host]?.name} starts the match.</p>}
-    <p class="rule">First to {WINS} rounds wins. Better ideas hit a little harder. A new twist every round.</p>
+    <p class="rule">First to {WINS} rounds wins. Better ideas hit a little harder. A new place and a new twist every round.</p>
     <div class="adds"><button onClick={() => openTv(s.code)}>Open the TV screen</button><button class="quiet" onClick={out}>Leave</button></div>
   </main>
 }
 /** Five cards. Everyone takes one, the most votes wins, and it lasts one round. */
 function Pick({ s, me, send }: { s: State; me: number[]; send: Send }) {
   const mine = me.filter((i) => s.seats[i] && s.votes[i] < 0), i = mine[0], x = s.seats[i], left = useLeft(s.left, !!x), wait = s.seats.filter((q, k) => q && !q.bot && q.here && s.votes[k] < 0)
-  return <section class="pick" style={{ '--c': x ? COLORS[x.color] : '#888' }}>
-    <header><h2>{s.round > 1 ? 'Make it worse' : 'Pick a twist'}</h2><p class="clock">{left}</p></header>
+  return <section class="pick" style={{ '--c': x ? hue(x.look) : '#888' }}>
+    <header><h2>{s.round > 1 ? 'Make it weirder' : 'Pick a twist'}</h2><p class="clock">{left}</p></header>
+    <p class="where"><b>{place(s.place).name}</b>{place(s.place).text}</p>
     <p class="ask">{x ? (me.length > 1 ? `${x.name}, vote for one. It lasts this round.` : 'Vote for one. It lasts this round.') : wait.length ? `Waiting for ${wait.map((q) => q!.name).join(', ')}` : 'Counting votes'}</p>
-    <div class="cards">{s.offer.map((id, k) => <button key={id} disabled={!x} style={{ '--d': `${k * 60}ms` }} class={s.votes.some((v, j) => v === k && me.includes(j)) ? 'mine' : ''} onClick={() => { wake(); sfx.tick(); send({ t: 'vote', i, k }) }}><Icon id={id} /><b>{twist(id)?.name}</b><span>{twist(id)?.text}</span><i>{s.votes.map((v, j) => v === k && s.seats[j] && <em key={j} title={s.seats[j]!.name} style={{ background: COLORS[s.seats[j]!.color] }} />)}</i></button>)}</div>
+    <div class="cards">{s.offer.map((id, k) => <button key={id} disabled={!x} style={{ '--d': `${k * 60}ms` }} class={(twist(id)?.good ? 'good' : 'bad') + (s.votes.some((v, j) => v === k && me.includes(j)) ? ' mine' : '')} onClick={() => { wake(); sfx.tick(); send({ t: 'vote', i, k }) }}><Icon id={id} /><small>{twist(id)?.good ? 'Boon' : 'Curse'}</small><b>{twist(id)?.name}</b><span>{twist(id)?.text}</span><i>{s.votes.map((v, j) => v === k && s.seats[j] && <em key={j} title={s.seats[j]!.name} style={{ background: hue(s.seats[j]!.look) }} />)}</i></button>)}</div>
     {s.twists.length > 0 && <Active l={s.twists} />}
   </section>
 }
@@ -125,9 +135,10 @@ function Type({ s, me, send }: { s: State; me: number[]; send: Send }) {
   const fresh = twist(s.twists[s.twists.length - 1] ?? ''); useEffect(() => { if (fresh) sfx.card() }, [])
   useEffect(() => setText(''), [i])
   const wait = s.seats.filter((q) => q && !q.ready && q.here)
-  return <section class="type" style={{ '--c': x ? COLORS[x.color] : '#888' }}>
+  return <section class="type" style={{ '--c': x ? hue(x.look) : '#888' }}>
     {fresh && <div class="fresh"><Icon id={fresh.id} /><p><b>{fresh.name}</b>{fresh.text}</p></div>}
     {s.twists.length > 1 && <Active l={s.twists.slice(0, -1)} />}
+    <p class="where"><b>{place(s.place).name}</b>{place(s.place).text}</p>
     <p class="clock">{left}</p>
     {x ? <form onSubmit={(e) => { e.preventDefault(); if (text.trim()) { wake(); send({ t: 'weapon', i, text }) } }}>
       <label for="w">{me.length > 1 ? `${x.name}, arm your robot` : 'Arm your robot'}</label>
@@ -144,11 +155,11 @@ function Card({ w, name, color }: { w: Weapon; name: string; color: string }) {
 function Hud({ s }: { s: State }) {
   const ids = s.seats.flatMap((x, i) => (x && s.weapons[i] ? [i] : [])), bars = useRef<(HTMLElement | null)[]>([]), tags = useRef<(HTMLElement | null)[]>([])
   useEffect(() => { let id = 0; const f = () => { id = requestAnimationFrame(f); ids.forEach((_, k) => { const g = view.fight?.f[k], b = bars.current[k], t = tags.current[k]; if (b && g) { b.style.transform = `scaleX(${Math.max(0, g.hp / 100)})`; b.parentElement!.parentElement!.classList.toggle('dead', g.dead) } if (t) { const p = view.tag(k); t.style.opacity = p ? '1' : '0'; if (p) t.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) translate(-50%, -100%)` } }) }; f(); return () => cancelAnimationFrame(id) }, [ids.join()])
-  return <><div class="hud">{ids.map((i, k) => <div style={{ '--c': COLORS[s.seats[i]!.color] }}><p><b>{s.seats[i]!.name}</b><Pips n={s.seats[i]!.wins} /></p><i class="hp"><em ref={(e) => { bars.current[k] = e }} /></i><small>{s.weapons[i]!.name}</small></div>)}{s.twists.length > 0 && <Active l={s.twists} />}</div>{ids.map((i, k) => <span class="tag" style={{ '--c': COLORS[s.seats[i]!.color] }} ref={(e) => { tags.current[k] = e }}>{s.seats[i]!.name}</span>)}</>
+  return <><div class="hud">{ids.map((i, k) => <div style={{ '--c': hue(s.seats[i]!.look) }}><p><b>{s.seats[i]!.name}</b><Pips n={s.seats[i]!.wins} /></p><i class="hp"><em ref={(e) => { bars.current[k] = e }} /></i><small>{s.weapons[i]!.name}</small></div>)}{s.twists.length > 0 && <Active l={s.twists} />}</div>{ids.map((i, k) => <span class="tag" style={{ '--c': hue(s.seats[i]!.look) }} ref={(e) => { tags.current[k] = e }}>{s.seats[i]!.name}</span>)}</>
 }
 
 render(<App />, document.getElementById('app')!)
 await ready()
-view = new View(document.getElementById('c') as HTMLCanvasElement); Object.assign(window, { view, clean, PRESETS }); shareSound((on) => view.calm(on)); if (new URLSearchParams(location.search).has('lab')) void import('./lab.ts').then((m) => Object.assign(window, m))
+view = new View(document.getElementById('c') as HTMLCanvasElement); Object.assign(window, { view, clean, trim, PRESETS }); shareSound((on) => view.calm(on)); if (new URLSearchParams(location.search).has('lab')) void import('./lab.ts').then((m) => Object.assign(window, m))
 if (!new URLSearchParams(location.search).has('lab')) { if (attract) demo() } else attract = false
 let last = performance.now(); const loop = (n: number) => { requestAnimationFrame(loop); if (!(window as unknown as { hold?: boolean }).hold) view.frame((n - last) / 1000); last = n }; requestAnimationFrame(loop)

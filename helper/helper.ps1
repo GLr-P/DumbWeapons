@@ -8,7 +8,7 @@ try { if (-not $single.WaitOne(0)) { exit } } catch [Threading.AbandonedMutexExc
 $log = "$PSScriptRoot\helper.log"; $utf = New-Object Text.UTF8Encoding $false
 function Write-Note($t) { try { if ((Test-Path $log) -and (Get-Item $log).Length -gt 200kb) { Remove-Item $log } ; [IO.File]::AppendAllText($log, "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $t`r`n", $utf) } catch { } }
 function Get-Answer($messages) {
-  $body = @{ model = $Model; messages = $messages; stream = $false; think = $false; format = 'json'; keep_alive = '10m'; options = @{ temperature = 0.7; num_ctx = 8192; num_predict = 2600 } } | ConvertTo-Json -Depth 8 -Compress
+  $body = @{ model = $Model; messages = $messages; stream = $false; think = $false; format = 'json'; keep_alive = '10m'; options = @{ temperature = 0.7; num_ctx = 8192; num_predict = 3200 } } | ConvertTo-Json -Depth 8 -Compress
   $r = [Net.HttpWebRequest]::Create("$Ollama/api/chat"); $r.Method = 'POST'; $r.ContentType = 'application/json'; $r.Timeout = 60000; $r.ReadWriteTimeout = 60000; $r.Proxy = $null
   $b = $utf.GetBytes($body); $s = $r.GetRequestStream(); $s.Write($b, 0, $b.Length); $s.Close()
   $a = $r.GetResponse(); $t = (New-Object IO.StreamReader($a.GetResponseStream(), $utf)).ReadToEnd(); $a.Close(); ($t | ConvertFrom-Json).message.content

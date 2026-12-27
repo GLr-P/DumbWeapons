@@ -12,7 +12,7 @@ export class Room extends DurableObject<Env> {
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a websocket', { status: 426 })
     const code = new URL(req.url).pathname.slice(4), [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept()
     const env = this.env as Env
-    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text, this.made++ < 24)))
+    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text, this.made++ < 16)))
     this.touched = Date.now(); this.timer ??= setInterval(() => this.tick(), 1000); let me = '', n = 0, since = Date.now()
     ws.addEventListener('message', (e) => {
       if (typeof e.data !== 'string' || e.data.length > 1000) return
@@ -22,7 +22,7 @@ export class Room extends DurableObject<Env> {
       this.touched = Date.now(); const g = this.game; if (!g) return
       if (m.t === 'join') {
         if (me || typeof m.token !== 'string' || m.token.length < 8 || m.token.length > 60) return
-        const old = this.sockets.get(m.token); this.sockets.set(m.token, ws); const why = m.watch === true ? g.watch(m.token) : g.join(m.token, m.name)
+        const old = this.sockets.get(m.token); this.sockets.set(m.token, ws); const why = m.watch === true ? g.watch(m.token) : g.join(m.token, m.name, m.look)
         if (why) { this.sockets.delete(m.token); this.raw(ws, { t: 'no', why }); ws.close(4000, why); return }
         me = m.token; if (old && old !== ws) { this.raw(old, { t: 'no', why: 'elsewhere' }); try { old.close(4002, 'elsewhere') } catch { /* gone */ } } return
       }
@@ -41,11 +41,12 @@ export class Room extends DurableObject<Env> {
     this.sockets.clear(); if (this.timer) clearInterval(this.timer); this.timer = null; this.game = null
   }
 }
-/** The owner's PC gets a head start. If it isn't done after 8 seconds the cloud starts too, and the first good answer wins. */
+/** The big cloud model draws best, so it gets 22 seconds. The owner's PC works on the same words meanwhile: it saves the day when the cloud is slow, or out of its free amount. */
 async function build(env: Env, text: string, best: boolean): Promise<unknown> {
-  const pc = local(env, text), first = await Promise.race([pc, new Promise<undefined>((r) => setTimeout(r, 8000))]); if (first) return first
-  if (first === null) return forge(env.AI, text, best)
-  return Promise.any([forge(env.AI, text, best), pc.then((o) => o ?? Promise.reject(new Error('off')))])
+  const pc = local(env, text).then((o) => o ?? Promise.reject(new Error('off'))), cloud = forge(env.AI, text, best); pc.catch(() => 0); cloud.catch(() => 0)
+  if (!best) return Promise.any([pc, cloud])
+  const first = await Promise.race([cloud.catch(() => null), new Promise<null>((r) => setTimeout(r, 22_000, null))])
+  return first ?? Promise.any([pc, cloud])
 }
 async function local(env: Env, text: string): Promise<unknown> {
   try {

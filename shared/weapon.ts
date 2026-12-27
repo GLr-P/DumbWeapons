@@ -1,10 +1,10 @@
 // What a loadout is (weapon, second hand, armor, pet, spell), and how anything the AI answers is turned into one that works. Runs on the server only, so every screen gets the same numbers.
-import { BACKS, BASES, HATS, SHIELDS, build, find, isAnimal, known, put, quat, walker, type Base } from './kit.ts'
-export const SHAPES = ['box', 'ball', 'cyl', 'cone', 'ring', 'tube', 'blade', 'capsule', 'spring', 'star', 'gear', 'spikes', 'eyes', 'teeth', 'wing', 'crystal', 'skull', 'bone', 'chain', 'flame', 'hook', 'bowl', 'horn'] as const
+import { BACKS, BASES, HATS, SHIELDS, build, find, isAnimal, known, put, qmul, quat, walker, type Base } from './kit.ts'
+export const SHAPES = ['box', 'ball', 'cyl', 'cone', 'ring', 'tube', 'blade', 'capsule', 'spring', 'star', 'gear', 'spikes', 'eyes', 'teeth', 'wing', 'crystal', 'skull', 'bone', 'chain', 'flame', 'hook', 'bowl', 'horn', 'lathe', 'cut', 'tubing'] as const
 export const MATS = ['metal', 'wood', 'plastic', 'rubber', 'glass', 'stone', 'flesh', 'glow', 'fur', 'gold'] as const
 /** How an attack looks. They are done in the order the weapon lists them. */
-export const ATTACKS = ['slash', 'chop', 'stab', 'spin', 'uppercut', 'flurry', 'slam', 'leap', 'grind', 'shoot', 'burst', 'spray', 'lob', 'beam'] as const
-export const FAR: readonly string[] = ['shoot', 'burst', 'spray', 'lob', 'beam']
+export const ATTACKS = ['slash', 'chop', 'stab', 'spin', 'uppercut', 'flurry', 'slam', 'leap', 'grind', 'throw', 'yank', 'kick', 'dive', 'guard', 'suplex', 'wave', 'shoot', 'burst', 'spray', 'lob', 'beam', 'barrage', 'snipe', 'trap'] as const
+export const FAR: readonly string[] = ['shoot', 'burst', 'spray', 'lob', 'beam', 'barrage', 'snipe', 'trap']
 export const TEMPERS = ['rage', 'calm', 'sneaky', 'showoff', 'brute', 'coward'] as const
 export const PLACES = ['head', 'tip', 'body', 'sides', 'bottom', 'all over'] as const
 export const STYLES = ['swing', 'smash', 'stab', 'spin', 'shoot', 'beam'] as const
@@ -14,7 +14,8 @@ export const MOVES = ['walk', 'hop', 'fly'] as const
 export const PIECES = ['head', 'chest', 'shoulders', 'arms', 'legs'] as const
 export type Shape = (typeof SHAPES)[number]; export type Mat = (typeof MATS)[number]; export type Style = (typeof STYLES)[number]; export type Effect = (typeof EFFECTS)[number]; export type Move = (typeof ATTACKS)[number]; export type Temper = (typeof TEMPERS)[number]
 export type V3 = [number, number, number]
-export interface Part { s: Shape; size: V3; at: V3; q: [number, number, number, number]; c: string; m: Mat }
+/** pts: only for the freeform shapes, as fractions of size. lathe: [radius, height]. cut: [x, y] of an outline. tubing: a path [x, y, z]. r: how thick a tubing is at both ends, as a fraction of its longest side. */
+export interface Part { s: Shape; size: V3; at: V3; q: [number, number, number, number]; c: string; m: Mat; pts?: number[][]; r?: [number, number] }
 /** parts: the full model, if it is more than one simple shape. */
 export interface Ammo { s: Shape; c: string; m: Mat; r: number; n: number; parts?: Part[] }
 export interface Off { kind: 'shield' | 'weapon'; name: string; parts: Part[]; hp: number; dmg: number; reach: number; sharp: number; effect: Effect }
@@ -26,6 +27,8 @@ export interface Weapon {
   name: string; line: string; kill: string; parts: Part[]; moves: Move[]; temper: Temper; effect: Effect
   /** Kilos, 0 to 1 sharpness, damage of a clean hit and seconds for one plain attack (sim.ts changes both per move), how far the tip is from the hand. */
   mass: number; sharp: number; dmg: number; time: number; reach: number
+  /** 0 stiff to 1 floppy: how much it bends when it is swung. Only for show. */
+  soft: number
   /** 1 to 10: how good the AI thinks the idea is. A better idea hits a little harder. */
   idea: number
   ammo: Ammo | null; swarm: string; glow: string
@@ -50,12 +53,32 @@ function half(p: Part): V3 {
   return [f(1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)), f(2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)), f(2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y))]
 }
 const MAX_PARTS = 16, PLAIN: Part['q'] = [0, 0, 0, 1]
+const WORDS: Record<string, string> = { revolve: 'lathe', turned: 'lathe', spun: 'lathe', polygon: 'cut', extrude: 'cut', outline: 'cut', silhouette: 'cut', sheet: 'cut', path: 'tubing', bent: 'tubing', wire: 'tubing', cable: 'tubing', curve: 'tubing', rope: 'tubing' }
+const spun = (q: Part['q'], v: V3): V3 => { const [x, y, z, w] = q, a = 2 * (y * v[2] - z * v[1]), b = 2 * (z * v[0] - x * v[2]), c = 2 * (x * v[1] - y * v[0]); return [v[0] + w * a + y * c - z * b, v[1] + w * b + z * a - x * c, v[2] + w * c + x * b - y * a] }
+/** The three freeform shapes: ["lathe",[[radius,y],...],at,turn,color,mat], ["cut",[[x,y],...],thickness,at,turn,color,mat], ["tubing",[[x,y,z],...],[start,end],color,mat]. */
+function free(p: unknown[]): Part[] | null {
+  const word = String(p[0] ?? '').toLowerCase().trim(), s = WORDS[word] ?? word; if (s !== 'lathe' && s !== 'cut' && s !== 'tubing') return null
+  const list = p.find((x) => Array.isArray(x) && x.length > 1 && x.every(Array.isArray)) as unknown[][] | undefined; if (!list) return []
+  const flat = p.filter((x): x is unknown[] => Array.isArray(x) && !x.some(Array.isArray)), text = p.slice(1).filter((x) => typeof x === 'string'), n = p.find((x) => typeof x === 'number'), c = color(text[0]), m = pick(text[1], MATS, 'plastic')
+  const pts = list.slice(0, 28).map((q) => [num(q[0], -2, 2, 0), num(q[1], -2, 2, 0), num(q[2], -2, 2, 0)]), wide = s === 'tubing' ? (flat[0] ?? [n ?? 0.03, n ?? 0.03]) : [], threes = flat.filter((q) => q.length === 3), at = s === 'tubing' ? ([0, 0, 0] as V3) : v3(threes[0], -1.5, 2, 0), q = s === 'tubing' ? PLAIN : quat(v3(threes[1], -360, 360, 0))
+  if (s === 'cut' && pts.length < 3) return []
+  const r0 = num(wide[0], 0.004, 0.3, 0.03), r1 = num(wide[1] ?? wide[0], 0.004, 0.3, r0), pad = s === 'tubing' ? Math.max(r0, r1) : 0
+  if (s === 'lathe') for (const o of pts) { o[0] = Math.abs(o[0]); o[2] = 0 } if (s === 'cut') for (const o of pts) o[2] = 0
+  const lo = [0, 1, 2].map((i) => Math.min(...pts.map((o) => o[i])) - pad), hi = [0, 1, 2].map((i) => Math.max(...pts.map((o) => o[i])) + pad)
+  if (s === 'lathe') { hi[0] = hi[2] = Math.max(0.01, hi[0]); lo[0] = lo[2] = -hi[0] } if (s === 'cut') { const t = num(n ?? flat.find((x) => x.length === 1)?.[0], 0.012, 0.6, 0.05); lo[2] = -t / 2; hi[2] = t / 2 }
+  const size = lo.map((a, i) => Math.max(0.012, hi[i] - a)) as V3, mid = lo.map((a, i) => (a + hi[i]) / 2) as V3, o = spun(q, mid), big = Math.max(...size)
+  return [{ s, size, at: [at[0] + o[0], at[1] + o[1], at[2] + o[2]], q, c, m, pts: pts.map((k) => (s === 'lathe' ? [r4(k[0] / size[0]), r4((k[1] - mid[1]) / size[1])] : s === 'cut' ? [r4((k[0] - mid[0]) / size[0]), r4((k[1] - mid[1]) / size[1])] : k.map((v, i) => r4((v - mid[i]) / size[i])))), ...(s === 'tubing' ? { r: [r4(r0 / big), r4(r1 / big)] as [number, number] } : {}) }]
+}
 /** Reads a list of parts, either as objects or in the short form ["box",[size],[at],[turn],"#color","mat"]. Nothing floats: a part with a gap to all others is pulled in until it touches the nearest one. */
-function read(v: unknown, max = MAX_PARTS): Part[] {
+function read(v: unknown, max = MAX_PARTS, make?: Make): Part[] {
+  let borrowed = 0
   const parts = (Array.isArray(v) ? v : []).slice(0, max).flatMap((p: unknown): Part[] => {
+    if (Array.isArray(p)) { const f = free(p); if (f) return f }
     const l = Array.isArray(p) ? p : [], lists = l.filter(Array.isArray), words = l.filter((x) => typeof x === 'string')
     // The turn is often left out, so go by what things are and not by where they are.
     const o = Array.isArray(p) ? { shape: words[0], size: lists[0], at: lists[1], rot: lists[2], color: words[1], mat: words[2] } : obj(p); if (!o) return []
+    // A finished model from the box as one part of something bigger: ["goose",0.4,[at],[turn]].
+    const word = String(o.shape ?? '').toLowerCase().trim(); if (make && !(SHAPES as readonly string[]).includes(word) && !SAME[word] && borrowed < 3) { const t = make(word, words.filter((w) => /^#/.test(String(w)))); if (t) { borrowed++; const k = l.find((x) => typeof x === 'number'), spot = typeof k === 'number' ? lists[0] : lists[1], way = typeof k === 'number' ? lists[1] : lists[2], big = typeof k === 'number' ? k : Array.isArray(lists[0]) ? Math.max(...lists[0].map((n) => num(n, 0, 2, 0))) : 0.4; return put(t.parts, num(big, 0.08, 1.4, 0.4), v3(spot, -1.5, 2, 0), v3(way, -360, 360, 0)).map((q) => ({ ...q, whole: borrowed })) } }
     const s = pick(o.shape, SHAPES, 'box'), size = v3(o.size, 0.02, 1.8, 0.1), rot = v3(o.rot, -360, 360, 0)
     if (s === 'box' && SAME[String(o.shape).toLowerCase()] === 'disc') return [{ s: 'cyl', size: [size[0], size[2], size[1]], at: v3(o.at, -1.5, 2, 0), q: quat([rot[0] + 90, rot[1], rot[2]]), c: color(o.color), m: pick(o.mat, MATS, 'plastic') }]
     // Round things need some body to be seen; flat things may stay flat.
@@ -64,6 +87,8 @@ function read(v: unknown, max = MAX_PARTS): Part[] {
   })
   const done = parts.slice(0, 1)
   for (const p of parts.slice(1)) {
+    // Models from the box are already in one piece.
+    if ((p as { whole?: number }).whole) { delete (p as { whole?: number }).whole; done.push(p); continue }
     const h = half(p); let best: V3 | null = null, far = Infinity
     for (const d of done) { const k = half(d), gap = [0, 1, 2].map((i) => { const g = p.at[i] - d.at[i], over = Math.abs(g) - (h[i] + k[i]) * 0.86; return over > 0 ? over * Math.sign(g) : 0 }) as V3, l = Math.hypot(...gap); if (l < far) { far = l; best = gap } }
     if (best && far > 0.005) p.at = [p.at[0] - best[0], p.at[1] - best[1], p.at[2] - best[2]]
@@ -98,7 +123,7 @@ type Make = (name: unknown, colors?: unknown) => { parts: Part[]; animal: boolea
 const colors = (v: unknown) => (Array.isArray(v) ? v.slice(0, 3).map((c) => (c ? color(c, '') || null : null)) : [])
 /** Looks a thing up: first what the AI built itself, then the box. Comes out 1 big with its middle at zero. */
 function maker(own: unknown, tinted: boolean): Make {
-  const mine = new Map<string, Part[]>(); for (const [k, v] of Object.entries(obj(own) ?? {}).slice(0, 4)) { const l = read(v, 14); if (l.length > 1) mine.set(k.toLowerCase().trim(), l) }
+  const mine = new Map<string, Part[]>(); for (const [k, v] of Object.entries(obj(own) ?? {}).slice(0, 4)) { const l = read(Array.isArray(v) && typeof v[0] === 'string' ? [v] : v, 14); if (l.length) mine.set(k.toLowerCase().trim(), l) }
   return (name, c) => {
     const s = String(name ?? '').toLowerCase().trim(); let l = mine.get(s) ?? (mine.size && !known(s) ? [...mine].find(([k]) => s.includes(k) || k.includes(s))?.[1] : undefined), animal = false
     if (l) l = structuredClone(l); else { const k = known(s); if (!k) return null; animal = isAnimal(k.key); l = build(k.v[1](), k.v[0], tinted ? colors(c) : []) }
@@ -131,12 +156,30 @@ function assemble(w: Raw, make: Make): { parts: Part[]; base: Base; reach: numbe
   parts = parts.slice(0, MAX_KIT); const all = box(parts); if (all.hi[1] > 1.72) { const k = Math.max(0.72, 1.72 / all.hi[1]); scale(parts, k) }
   return { parts: round(parts), base: b, reach: r4(Math.min(1.75, Math.max(0.55, box(parts).hi[1]))), far: ranged }
 }
+/** A weapon the AI drew itself. The hand is at zero and the dangerous end points up; it is only made to fit. */
+function sculpted(v: unknown, make: Make, moves: unknown): { parts: Part[]; base: Base; reach: number; far: boolean } | null {
+  const parts = read(v, 26, make); if (parts.length < 2) return null; parts.length = Math.min(parts.length, MAX_KIT)
+  let b = box(parts); const far = Array.isArray(moves) && moves.length > 0 && moves.filter((m) => FAR.includes(m)).length * 2 >= moves.length, long = b.size[1], wide = Math.max(b.size[0], b.size[2]), want = Math.min(1.7, Math.max(far ? 0.75 : 1, long))
+  // Drawn lying on its side: stand it up.
+  if (wide > long * 1.6) { const side = b.size[0] >= b.size[2]; if (side) { const q = quat([0, 0, 90]); for (const p of parts) { p.at = spun(q, p.at); p.q = qmul(q, p.q) } } else { const q = quat([-90, 0, 0]); for (const p of parts) { p.at = spun(q, p.at); p.q = qmul(q, p.q) } } b = box(parts) }
+  let k = want / b.size[1]; const w = Math.max(b.size[0], b.size[2]) * k; if (w > 0.95) k *= Math.max(0.72, 0.95 / w); scale(parts, k); b = box(parts)
+  // A hand in the middle of nowhere would look wrong: the grip has to be in the lower half, inside the thing.
+  if (b.lo[1] > -0.02 || b.lo[1] < -0.45 * b.size[1]) move(parts, 0, -b.lo[1] - Math.min(0.17, b.size[1] * 0.16), 0)
+  if (b.lo[0] > 0.03 || b.hi[0] < -0.03) move(parts, -(b.lo[0] + b.hi[0]) / 2, 0, 0); if (b.lo[2] > 0.06 || b.hi[2] < -0.06) move(parts, 0, 0, -(b.lo[2] + b.hi[2]) / 2)
+  b = box(parts); return { parts: round(parts), base: { ...BASES.stick, moves: far ? 'shoot,burst,shoot' : 'slash,chop,stab' }, reach: r4(Math.min(1.75, Math.max(0.55, b.hi[1]))), far }
+}
 /** Old and ready-made weapons only say a style. */
 const COMBO: Record<Style, string> = { swing: 'slash,slash,chop', smash: 'chop,slam,slash', stab: 'stab,stab,flurry', spin: 'spin,chop,spin', shoot: 'shoot,shoot,burst', beam: 'beam,beam' }
 const STYLE_TEMPER: Record<Style, Temper> = { swing: 'showoff', smash: 'brute', stab: 'rage', spin: 'rage', shoot: 'calm', beam: 'sneaky' }
 
+const ASKED = /shield|armou?r|\bpet\b|spell|magic|wizard|witch|knight|dual|\btwo\b|\band\b|\bwith\b|\bwho\b|[,+&]/i
+/** A model from the box to throw around. */
+export function item(name: string, r: number): Ammo { const t = maker(null, false)(name)!, p = t.parts; return { s: 'ball', c: p[0].c, m: p[0].m, r, n: 1, parts: round(put(p, r * 2.5, [0, 0, 0])) } }
+/** The AI likes to add things nobody asked for. Leaves the clothes and at most one more. */
+export function trim(raw: unknown, typed: string): unknown { const o = obj(raw); if (!o || ASKED.test(typed)) return raw; const r = { ...o }, off = obj(o.off); if (off && off.kind !== 'weapon') delete r.off; let had = false; for (const k of ['pet', 'spell', 'off']) if (r[k]) { if (had) delete r[k]; had = true } return r }
+
 export function clean(raw: unknown, typed: string): Weapon {
-  const o = obj(raw) ?? {}, make = maker(o.make, COLORED.test(typed)), rw = obj(o.weapon), kit = rw && (assemble(rw, make) ?? assemble({ ...rw, base: 'stick', with: [[known(typed)?.key ?? known(o.name)?.key ?? (Array.isArray(rw.with) && Array.isArray(rw.with[0]) ? rw.with[0][0] : 'brick'), 'head', 0.55]] }, make))
+  const o = obj(raw) ?? {}, make = maker(o.make, COLORED.test(typed)), rw = obj(o.weapon), kit = rw && (sculpted(rw.model, make, rw.moves) ?? assemble(rw, make) ?? assemble({ ...rw, base: 'stick', with: [[known(typed)?.key ?? known(o.name)?.key ?? (Array.isArray(rw.with) && Array.isArray(rw.with[0]) ? rw.with[0][0] : 'brick'), 'head', 0.55]] }, make))
   let parts = kit ? kit.parts : read(o.parts); if (!parts.length) parts = [{ s: 'cyl', size: [0.06, 0.8, 0.06], at: [0, 0.3, 0], q: PLAIN, c: '#8a5a33', m: 'wood' }, { s: 'ball', size: [0.3, 0.3, 0.3], at: [0, 0.8, 0], q: PLAIN, c: '#c23b3b', m: 'rubber' }]
   const style = pick(o.style, STYLES, 'swing'), reach = kit ? kit.reach : held(parts, style === 'shoot' || style === 'beam' ? 0.7 : 1, 1.75)
   const weight = num(rw?.weight ?? o.weight, 1, 10, kit?.base.weight ?? 4), sharp = num(rw?.sharp ?? o.sharp, 0, 10, kit?.base.sharp ?? 3) / 10, idea = Math.round(num(o.idea, 1, 10, 5)), effect = pick(rw?.effect ?? o.effect, EFFECTS, 'none')
@@ -183,7 +226,7 @@ export function clean(raw: unknown, typed: string): Weapon {
   if (off?.kind === 'weapon') off.dmg = r4(7.4 * per * time * share * 0.42); if (pet) pet.dmg = r4(2.7 * (pet.effect === 'none' ? 1.2 : 1)); if (spell) spell.power = r4(spell.effect === 'none' ? 9.5 : 7.8)
   return {
     name: text(o.name, 34, text(typed, 34, 'Mystery stick')), line: text(o.line, 110, 'No further questions.'), kill: text(o.kill, 44, 'beaten to scrap').replace(/[.!]+$/, '').replace(/^(was|were|got) /i, ''), parts, moves, temper, effect,
-    mass: r4(1 + weight * 0.42), sharp: moves[0] === 'beam' ? Math.max(0.7, sharp) : sharp, dmg: r4(7.4 * per * time * share), time: r4(time), reach, idea,
+    mass: r4(1 + weight * 0.42), sharp: moves[0] === 'beam' ? Math.max(0.7, sharp) : sharp, dmg: r4(7.4 * per * time * share), time: r4(time), reach, idea, soft: r4(num(rw?.soft, 0, 10, /^(whip|rope|sock|flail|hose|nunchucks)$/.test(String(rw?.base)) ? 9 : 1) / 10),
     ammo: far ? (thrown ? thing(rw!.ammo, last, r4(num(rw!.ammo_size, 0.12, 0.44, 0.22) / 2)) : kit ? { s: 'ball', c: color(rw!.beam ?? rw!.ammo_color, parts[parts.length - 1].c), m: kit.far && !/hose|flame/.test(String(rw!.base)) ? 'metal' : 'glow', r: 0.055, n: 1 } : ammo(o.ammo, last)) : null, swarm: color(o.swarm, '#e8b21a'), glow: color(rw?.beam ?? o.beam, effect === 'ice' ? '#7fd4ff' : effect === 'poison' ? '#8dff3a' : '#ff3b2a'), off, armor, pet, spell,
   }
 }

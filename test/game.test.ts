@@ -4,7 +4,9 @@ import { PRESETS } from '../shared/presets.ts'
 import { ATTACKS, clean, FAR, TEMPERS } from '../shared/weapon.ts'
 import { ANIMALS, BASES, THINGS } from '../shared/kit.ts'
 import { Game } from '../server/game.ts'
-import { TWISTS } from '../shared/twists.ts'
+import { TWISTS, deal, twist } from '../shared/twists.ts'
+import { PLACES } from '../shared/places.ts'
+import { count, KEYS, tidyLook } from '../shared/look.ts'
 import type { State, ToClient } from '../shared/net.ts'
 beforeAll(ready)
 const W = PRESETS.map((p) => clean(p, p.name))
@@ -26,7 +28,7 @@ test('every style, spell, pet and item survives a fight', () => {
   const p = [['cyl', [0.07, 0.9, 0.07], [0, 0.3, 0], [0, 0, 0], '#8a5a33', 'wood'], ['ball', [0.4, 0.4, 0.4], [0, 0.9, 0], [0, 0, 0], '#c23b3b', 'rubber']]; for (const [n, kind] of ['bolt', 'rain', 'nova', 'strike', 'pull', 'heal'].entries()) for (const [m, effect] of ['none', 'explode', 'drain'].entries()) { const w = clean({ parts: p, style: ['swing', 'smash', 'stab', 'spin', 'shoot', 'beam'][(n + m) % 6], effect, spell: { kind, effect }, pet: { move: ['walk', 'hop', 'fly'][m], effect, parts: p }, off: { kind: m ? 'weapon' : 'shield', effect, parts: p }, armor: { pieces: ['head', 'chest', 'arms', 'legs', 'shoulders'] } }, 'x'), f = new Fight([w, w, W[n]], n * 7 + m); for (let i = 0; i < 1500 && !f.over; i++) { f.step(); f.ev.length = 0 } for (const g of f.f) for (let b = 0; b < 3; b++) if (!g.gone[b]) expect(Math.abs(f.pos(g, b)[1])).toBeLessThan(14); f.free() }
 }, 60_000)
 test('every attack and personality works, and the parts box always gives a weapon', () => {
-  ATTACKS.forEach((m, i) => { const w = clean({ weapon: { base: Object.keys(BASES)[i * 2], moves: [m], temper: TEMPERS[i % 6], ammo: 'goose' } }, 'x'); expect(w.moves).toEqual(FAR.includes(m) || !FAR.some((f) => BASES[Object.keys(BASES)[i * 2]].moves.startsWith(f)) ? [m] : w.moves); const f = new Fight([w, W[i]], i + 1), seen = new Set<string>(); while (!f.over && f.t < 70) { f.step(); for (const e of f.ev) if (e.k === 'hit' && e.by === 0) seen.add('hit'); f.ev.length = 0 } expect(f.over).toBe(true); expect(seen.has('hit'), m).toBe(true); f.free() })
+  const base = (i: number) => Object.keys(BASES)[(i * 2) % Object.keys(BASES).length]; ATTACKS.forEach((m, i) => { const w = clean({ weapon: { base: base(i), moves: [m], temper: TEMPERS[i % 6], ammo: 'goose' } }, 'x'); expect(w.moves).toEqual(FAR.includes(m) || !FAR.some((f) => BASES[base(i)].moves.startsWith(f)) ? [m] : w.moves); const f = new Fight([w, W[i % W.length]], i + 1), seen = new Set<string>(); while (!f.over && f.t < 70) { f.step(); for (const e of f.ev) if (e.k === 'hit' && e.by === 0) seen.add('hit'); f.ev.length = 0 } expect(f.over).toBe(true); expect(seen.has('hit'), m).toBe(true); f.free() })
   for (const base of [...Object.keys(BASES), ...Object.keys(THINGS), ...Object.keys(ANIMALS), 'a thing nobody knows', '', null]) { const w = clean({ weapon: { base, with: [['crab', 'head', 0.5], ['nonsense', 'body', 0.3], ['bee', 'all over']] }, off: { kind: 'shield', base }, pet: { is: base }, armor: { hat: base, back: base } }, 'x'); expect(w.parts.length).toBeGreaterThan(2); expect(w.parts.length).toBeLessThanOrEqual(90); expect(w.reach).toBeGreaterThan(0.5); expect(w.reach).toBeLessThanOrEqual(1.75); for (const p of w.parts) for (const n of [...p.size, ...p.at, ...p.q]) expect(Number.isFinite(n)).toBe(true) }
 }, 60_000)
 const room = (forge: (t: string) => Promise<unknown>) => { let now = 0; const last: Record<string, State> = {}, no: string[] = [], g = new Game('ABCD', (t, m: ToClient) => { if (m.t === 'state') last[t] = m.s; if (m.t === 'no') no.push(m.why) }, forge, () => now); return { g, last, no, pass: (ms: number) => { now += ms; g.tick() } } }
@@ -57,6 +59,16 @@ test('a big screen sees the match, takes no seat, and never keeps a room busy', 
 })
 test('the winner loses nothing after the fight, not even in the shredder', () => {
   const w = PRESETS.map((p) => clean(p, p.name)), f = new Fight([w[13], w[12]], 410, ['pit']); while (!f.over && f.t < 150) f.step()
-  const hp = f.f.map((x) => x.hp), gone = f.f[f.winner].gone.join(); let fell = false; for (let i = 0; i < 720; i++) { f.step(); fell ||= f.f[f.winner].spat > 0 }
-  expect(fell).toBe(true); expect(f.f.map((x) => x.hp)).toEqual(hp); expect(f.f[f.winner].gone.join()).toBe(gone); f.free()
+  const hp = f.f.map((x) => x.hp), on = () => f.f[f.winner].b.map((_, p) => f['on'](f.f[f.winner], p)).join(), had = on(); let fell = false; for (let i = 0; i < 720; i++) { f.step(); fell ||= f.f[f.winner].spat > 0 }
+  expect(fell).toBe(true); expect(f.f.map((x) => x.hp)).toEqual(hp); expect(on()).toBe(had); f.free()
 }, 60_000)
+
+test('every place works and stays the same on every screen', () => {
+  const go = (id: string, seed: number) => { const f = new Fight([W[0], W[10]], seed, [], id); while (!f.over && f.t < 100) { f.step(); f.ev.length = 0 } expect(f.over, id).toBe(true); const r = [f.winner, f.t, f.pos(f.f[f.winner], 0)[0]]; f.free(); return r }
+  PLACES.forEach((p, i) => { expect(go(p.id, i + 2)).toEqual(go(p.id, i + 2)) })
+}, 90_000)
+test('cards mix boons and curses, and looks from outside are always valid', () => {
+  for (let i = 0; i < 40; i++) { const l = deal(['leg']), good = l.filter((x) => twist(x)!.good).length; expect(new Set(l).size).toBe(5); expect(l).not.toContain('leg'); expect(good).toBeGreaterThanOrEqual(2); expect(good).toBeLessThanOrEqual(3) }
+  for (const raw of [null, 'x', { paint: -1, head: 1e9, body: NaN, skin: '2', dance: 1.5 }]) { const l = tidyLook(raw, 3); for (const k of KEYS) { expect(l[k]).toBeGreaterThanOrEqual(0); expect(l[k]).toBeLessThan(count(k)) } }
+  const { g, last } = room(async () => PRESETS[0]); g.join('aaaaaaaa', 'Alex', { head: 4 }); g.join('bbbbbbbb', 'Dad'); g.handle('bbbbbbbb', { t: 'look', i: 0, look: { head: 1 } }); expect(last.aaaaaaaa.seats[0]!.look.head).toBe(4); g.handle('aaaaaaaa', { t: 'look', i: 0, look: { head: 9 } }); expect(last.bbbbbbbb.seats[0]!.look.head).toBe(9)
+})

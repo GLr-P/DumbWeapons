@@ -1,6 +1,6 @@
 // Everything the AI builds: weapons, shields, pets and hats, from the parts it chose. The robots are in robot.ts.
 import * as THREE from 'three'
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import type { Part, Shape } from '../../shared/weapon.ts'
 import { stuff, type Stuff } from './stuff.ts'
@@ -15,7 +15,7 @@ export const outline = (pts: [number, number][], depth: number, bevel = 0) => ne
 class Helix extends THREE.Curve<THREE.Vector3> { getPoint(t: number, o = new THREE.Vector3()) { const a = t * Math.PI * 2 * 7; return o.set(Math.cos(a) * 0.42, t - 0.5, Math.sin(a) * 0.42) } }
 /** A bent tube that gets thinner towards its end. */
 export function taper(pts: [number, number, number][], r0: number, r1: number) { const N = 22, K = 10, c = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), g = new THREE.TubeGeometry(c, N, 1, K), p = g.attributes.position, o = new THREE.Vector3(); for (let i = 0; i <= N; i++) { c.getPointAt(i / N, o); const r = r0 + (r1 - r0) * (i / N); for (let j = 0; j <= K; j++) { const n = i * (K + 1) + j; p.setXYZ(n, o.x + (p.getX(n) - o.x) * r, o.y + (p.getY(n) - o.y) * r, o.z + (p.getZ(n) - o.z) * r) } } g.computeVertexNormals(); return join([g, new THREE.SphereGeometry(r0, 10, 8).translate(...pts[0])]) }
-const FORMS: Record<Exclude<Shape, 'eyes' | 'box' | 'capsule'>, () => THREE.BufferGeometry> = {
+const FORMS: Record<Exclude<Shape, 'eyes' | 'box' | 'capsule' | 'lathe' | 'cut' | 'tubing'>, () => THREE.BufferGeometry> = {
   ball: () => new THREE.SphereGeometry(0.5, 28, 20), cyl: () => join([new THREE.CylinderGeometry(0.47, 0.47, 1, 26), new THREE.CylinderGeometry(0.5, 0.5, 0.94, 26)]), cone: () => new THREE.ConeGeometry(0.5, 1, 26), ring: () => new THREE.TorusGeometry(0.42, 0.08, 12, 34),
   tube: () => new THREE.LatheGeometry([[0.36, -0.5], [0.5, -0.5], [0.5, 0.5], [0.36, 0.5], [0.36, -0.5]].map(([x, y]) => new THREE.Vector2(x, y)), 24),
   blade: () => { const g = new THREE.BufferGeometry(), v: number[] = [], P: Record<string, number[]> = { a: [-0.42, -0.5, 0], b: [0, -0.5, 0.5], c: [0.42, -0.5, 0], d: [0, -0.5, -0.5], e: [-0.5, 0.22, 0], f: [0, 0.22, 0.42], g: [0.5, 0.22, 0], h: [0, 0.22, -0.42], t: [0, 0.5, 0] }; for (const s of ['abf', 'afe', 'bcg', 'bgf', 'cdh', 'chg', 'dae', 'deh', 'eft', 'fgt', 'ght', 'het', 'acb', 'adc']) for (const k of s) v.push(...P[k]); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.computeVertexNormals(); return g },
@@ -45,9 +45,16 @@ function form(s: Shape, size: THREE.Vector3): THREE.BufferGeometry {
   if (!g) { g = low ? low() : FORMS[s as keyof typeof FORMS](); g.computeBoundingBox(); const b = g.boundingBox!, c = b.getCenter(new THREE.Vector3()), d = b.getSize(new THREE.Vector3()); g.translate(-c.x, -c.y, -c.z).scale(1 / d.x, 1 / d.y, 1 / d.z); forms.set(key, g) }
   return g.clone().scale(size.x, size.y, size.z)
 }
+/** Shapes drawn point by point. */
+function drawn(p: Part): THREE.BufferGeometry {
+  const [w, h, d] = p.size, l = p.pts ?? []
+  if (p.s === 'lathe') { const q = l.map(([r, y]) => new THREE.Vector2(Math.max(0, r * w), y * h)); if (q[0].y > q[q.length - 1].y) q.reverse(); if (q[0].x > 0.004) q.unshift(new THREE.Vector2(0, q[0].y)); const e = q[q.length - 1]; if (e.x > 0.004) q.push(new THREE.Vector2(0, e.y)); return toCreasedNormals(new THREE.LatheGeometry(q, 22), 0.7) }
+  if (p.s === 'cut') { const b = Math.min(0.012, d * 0.28); let q = l.map(([x, y]) => new THREE.Vector2(x * w, y * h)); if (THREE.ShapeUtils.isClockWise(q)) q = q.reverse(); return new THREE.ExtrudeGeometry(new THREE.Shape(q), { depth: Math.max(0.002, d - b * 2), bevelEnabled: true, bevelSize: b * 0.8, bevelThickness: b, bevelSegments: 1, bevelOffset: -b * 0.8, steps: 1 }).translate(0, 0, -d / 2 + b) }
+  const big = Math.max(w, h, d), [a, b] = p.r ?? [0.03, 0.03]; return taper(l.map(([x, y, z]) => [x * w, y * h, z * d]), a * big, b * big)
+}
 /** One part as loose pieces, each with its color and material. */
 function pieces(p: Part): [THREE.BufferGeometry, string, Part['m']][] {
-  const size = new THREE.Vector3(...p.size); if (p.s !== 'eyes') return [[form(p.s, size), p.c, p.m]]
+  const size = new THREE.Vector3(...p.size); if (p.pts) return [[drawn(p), p.c, p.m]]; if (p.s !== 'eyes') return [[form(p.s, size), p.c, p.m]]
   const r = Math.min(size.x / 4, Math.max(size.y, size.z) / 2)
   return [-1, 1].flatMap((s): [THREE.BufferGeometry, string, Part['m']][] => [[new THREE.SphereGeometry(r, 18, 14).translate((s * size.x) / 4, 0, 0), '#fbfaf4', 'plastic'], [new THREE.SphereGeometry(r * 0.48, 12, 10).scale(1, 1, 0.5).translate((s * size.x) / 4 - s * r * 0.15, -r * 0.1, r * 0.88), '#0b0b0c', 'plastic']])
 }

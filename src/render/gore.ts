@@ -2,6 +2,8 @@
 import * as THREE from 'three'
 import { RADIUS } from '../../shared/sim.ts'
 import { WALL, type Floor } from './chamber.ts'
+/** Where the ground ends and what is around it. */
+export interface Shape { size: number; boxy: boolean; wall: number }
 import { NOISE } from './stuff.ts'
 import { join } from './models.ts'
 const R = Math.random, D = 2600, C = 260, S = 900, W = 220
@@ -10,7 +12,8 @@ export type V = { x: number; y: number; z: number }
 export interface Puff { c: string; hdr?: number; size: number; grow?: number; life: number; add?: boolean; vy?: number; spread?: number; speed?: number; drag?: number; g?: number }
 export type Chunk = 'gear' | 'bolt' | 'cable' | 'ice' | 'bit'
 export class Gore {
-  group = new THREE.Group(); calm = 1
+  group = new THREE.Group(); calm = 1; shape: Shape = { size: RADIUS, boxy: false, wall: WALL }
+  private far(x: number, z: number) { return this.shape.boxy ? Math.max(Math.abs(x), Math.abs(z)) : Math.hypot(x, z) }
   private d = new Float32Array(D * 9); private dn = 0; private drops: THREE.InstancedMesh
   private c: { p: THREE.Vector3; v: THREE.Vector3; q: THREE.Quaternion; w: THREE.Vector3; s: number; t: number; rest: boolean; k: Chunk }[] = []; private chunks: Record<Chunk, THREE.InstancedMesh>
   private s = new Float32Array(S * 14); private sn = 0; private sprites: THREE.InstancedMesh; private sa: THREE.InstancedBufferAttribute; private sb: THREE.InstancedBufferAttribute
@@ -55,9 +58,9 @@ export class Gore {
     for (let i = 0; i < this.dn; i++) {
       const o = i * 9, k = d[o + 7]; d[o + 8] += dt; d[o + 4] -= (k === 1 ? 9 : 14) * dt; const dr = 1 - dt * (k === 1 ? 1.5 : 0.5); d[o + 3] *= dr; d[o + 5] *= dr
       d[o] += d[o + 3] * dt; d[o + 1] += d[o + 4] * dt; d[o + 2] += d[o + 5] * dt
-      const x = d[o], y = d[o + 1], z = d[o + 2], r = Math.hypot(x, z); let dead = y < -2.4 || d[o + 8] > (k === 1 ? 0.7 : 4)
-      if (y < 0.01 && r < RADIUS && y > -0.6) { if (k === 0) this.floor.splat(x, z, d[o + 6] * (13 + R() * 14), 0.32 + R() * 0.4, false, d[o + 3], d[o + 5]); if (k === 1 && R() < 0.6) { d[o + 1] = 0.02; d[o + 4] *= -0.45 } else dead = true }
-      if (r > WALL && y > -1) { if (k === 0 && d[o + 6] > 0.012) this.stain(x, y, z, d[o + 6] * (12 + R() * 14)); dead = true }
+      const x = d[o], y = d[o + 1], z = d[o + 2], r = this.far(x, z); let dead = y < -2.4 || d[o + 8] > (k === 1 ? 0.7 : 4)
+      if (y < 0.01 && r < this.shape.size && y > -0.6) { if (k === 0) this.floor.splat(x, z, d[o + 6] * (13 + R() * 14), 0.32 + R() * 0.4, false, d[o + 3], d[o + 5]); if (k === 1 && R() < 0.6) { d[o + 1] = 0.02; d[o + 4] *= -0.45 } else dead = true }
+      if (r > this.shape.wall && y > -1) { if (k === 0 && d[o + 6] > 0.012) this.stain(x, y, z, d[o + 6] * (12 + R() * 14)); dead = true }
       if (dead) continue
       if (n !== i) d.copyWithin(n * 9, o, o + 9)
       const s = d[n * 9 + 6], v = v1.set(d[n * 9 + 3], d[n * 9 + 4], d[n * 9 + 5]), l = v.length(), long = Math.min(k === 1 ? 12 : 7, 1 + l * (k === 1 ? 0.9 : 0.75)); q4.setFromUnitVectors(up, v.divideScalar(l || 1)); const thin = 1 / Math.sqrt(long * 0.6 + 0.4); m4.compose(v2.set(x, y, z), q4, v1.set(s * thin, s * long * thin, s * thin)); this.drops.setMatrixAt(n, m4)
@@ -69,10 +72,10 @@ export class Gore {
     for (const c of this.c) {
       c.t += dt
       if (!c.rest) {
-        c.v.y -= 14 * dt; c.p.addScaledVector(c.v, dt); q4.setFromAxisAngle(v1.copy(c.w).normalize(), c.w.length() * dt); c.q.premultiply(q4); const r = Math.hypot(c.p.x, c.p.z)
+        c.v.y -= 14 * dt; c.p.addScaledVector(c.v, dt); q4.setFromAxisAngle(v1.copy(c.w).normalize(), c.w.length() * dt); c.q.premultiply(q4); const r = this.far(c.p.x, c.p.z), W1 = this.shape.wall
         if (c.k !== 'ice' && c.k !== 'bit' && c.t < 1.2 && R() < dt * 20) this.drop(c.p, c.v.x * 0.4, c.v.y * 0.4, c.v.z * 0.4, 0.008 + R() * 0.012)
-        if (c.p.y < c.s * 0.7 && r < RADIUS && c.p.y > -0.5) { c.p.y = c.s * 0.7; if (c.k === 'gear' || c.k === 'cable') this.floor.splat(c.p.x, c.p.z, c.s * (3.5 + R() * 4), 0.5, false, c.v.x, c.v.z); c.v.y *= c.k === 'gear' ? -0.45 : -0.32; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.5); if (c.v.length() < 0.5) c.rest = true }
-        if (r > WALL - c.s) { const k = (WALL - c.s) / r; c.p.x *= k; c.p.z *= k; if (c.k === 'gear' && Math.hypot(c.v.x, c.v.z) > 1.5) this.stain(c.p.x, c.p.y, c.p.z, c.s * 9); c.v.x *= -0.25; c.v.z *= -0.25 }
+        if (c.p.y < c.s * 0.7 && r < this.shape.size && c.p.y > -0.5) { c.p.y = c.s * 0.7; if (c.k === 'gear' || c.k === 'cable') this.floor.splat(c.p.x, c.p.z, c.s * (3.5 + R() * 4), 0.5, false, c.v.x, c.v.z); c.v.y *= c.k === 'gear' ? -0.45 : -0.32; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.5); if (c.v.length() < 0.5) c.rest = true }
+        if (r > W1 - c.s) { const k = (W1 - c.s) / r; c.p.x *= k; c.p.z *= k; if (c.k === 'gear' && Math.hypot(c.v.x, c.v.z) > 1.5) this.stain(c.p.x, c.p.y, c.p.z, c.s * 9); c.v.x *= -0.25; c.v.z *= -0.25 }
       }
       const s = c.k === 'ice' ? c.s * Math.min(1, 5 - c.t) : c.s; m4.compose(c.p, c.q, v1.setScalar(Math.max(0.001, s))); this.chunks[c.k].setMatrixAt(count[c.k]++, m4)
     }
@@ -82,5 +85,5 @@ export class Gore {
     this.sn = this.sprites.count = n; this.sa.needsUpdate = this.sb.needsUpdate = true
     this.bolts.geometry.setDrawRange(0, this.bn); this.bolts.geometry.attributes.position.needsUpdate = true; this.bolts.visible = this.bn > 0
   }
-  private stain(x: number, y: number, z: number, size: number) { if (y < -0.8 || y > 6) return; const i = this.wn++ % W, a = Math.atan2(x, z); m4.compose(v2.set(Math.sin(a) * (WALL - 0.02), y - size * 0.3, Math.cos(a) * (WALL - 0.02)), q4.setFromAxisAngle(up, a + Math.PI), v1.set(size, size * 1.5, 1)); this.wall.setMatrixAt(i, m4); this.wi.setX(i, R()); this.wall.count = Math.min(W, this.wn); this.wall.instanceMatrix.needsUpdate = this.wi.needsUpdate = true }
+  private stain(x: number, y: number, z: number, size: number) { if (y < -0.8 || y > (this.shape.boxy ? 4 : 6) || this.shape.wall > 9) return; const i = this.wn++ % W; let a = Math.atan2(x, z); const b = this.shape.boxy, w = this.shape.wall - 0.015, s = b && Math.abs(x) > Math.abs(z); if (b) a = s ? (x > 0 ? 1 : -1) * Math.PI / 2 : z > 0 ? 0 : Math.PI; m4.compose(b ? v2.set(s ? Math.sign(x) * w : x, y - size * 0.3, s ? z : Math.sign(z) * w) : v2.set(Math.sin(a) * (WALL - 0.02), y - size * 0.3, Math.cos(a) * (WALL - 0.02)), q4.setFromAxisAngle(up, a + Math.PI), v1.set(size, size * 1.5, 1)); this.wall.setMatrixAt(i, m4); this.wi.setX(i, R()); this.wall.count = Math.min(W, this.wn); this.wall.instanceMatrix.needsUpdate = this.wi.needsUpdate = true }
 }
