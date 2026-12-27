@@ -11,6 +11,7 @@ import { Icon } from './icons.tsx'
 import { FIGHT_SECONDS, WINS, SEATS, type State } from '../shared/net.ts'
 import { hue, View } from './render/view.ts'
 import { place, PLACES } from '../shared/places.ts'
+import { HILL, MIX, MODES, mode } from '../shared/modes.ts'
 import { random, tidyLook, type Look } from '../shared/look.ts'
 import { Builder } from './builder.tsx'
 import { Link, myLook, myName, newCode, saveLook, saveName } from './net.ts'
@@ -56,7 +57,7 @@ function App() {
     later(() => {
       let n = 0; view.unshow(); view.onKill = (i, by, how) => { const v = names[ids[i]], w = by >= 0 && how !== 'shredded' && how !== 'revive' ? ws[by] : null; setKills((l) => [...l, { id: n++, text: w ? `${v} was ${w.kill}` : `${v} ${how === 'shredded' ? place(s.place).fell : how === 'revive' ? 'got back up' : HOW[how] ?? 'died'}` }].slice(-3)) }
       view.onEnd = (w) => { sfx.win(); setSeen(round); link.current?.send({ t: 'done', round, winner: ids[w] }) }
-      view.start(ws, ids.map((i) => tidyLook(s.seats[i]?.look, i)), seed, s.twists, s.place); sfx.fight(); setScene({ stage: 'fight', at: 0 })
+      view.start(ws, ids.map((i) => tidyLook(s.seats[i]?.look, i)), seed, s.twists, s.place, { mode: s.mode, teams: ids.map((i) => s.teams[i]), boss: ids.indexOf(s.boss) }); sfx.fight(); setScene({ stage: 'fight', at: 0 })
     }, ids.length * each)
   }, [key])
   useEffect(() => { if (s?.phase === 'pick' || s?.phase === 'type' || s?.phase === 'lobby') { stopTimers(); setScene({ stage: 'none', at: 0 }); if (!attract) { view.end() } } if (s?.phase === 'lobby' && !attract) { attract = true; demo() } }, [s?.phase, s?.round])
@@ -97,12 +98,19 @@ function App() {
     {scene.stage === 'fight' && s && <Hud s={s} />}
     {scene.stage === 'fight' && !over && <div class="kills" aria-live="polite">{kills.map((k) => <p key={k.id}>{k.text}</p>)}</div>}
     {over && s && <section class="over">
-      <h2>{s.winner < 0 ? 'Nobody wins' : champ ? `${s.seats[s.winner]?.name} wins it all` : `${s.seats[s.winner]?.name} wins round ${s.round}`}</h2>
+      <h2>{s.winner < 0 ? 'Nobody wins' : champ ? `${names(s, (i) => s.seats[i]!.wins >= WINS)} it all` : `${names(s, (i) => s.teams[i] === s.teams[s.winner])} round ${s.round}`}</h2>
       {kills.length > 0 && <p class="last">{kills[kills.length - 1].text}</p>}
       {TV ? <Score s={s} /> : !champ ? <button class="go" onClick={() => link.current?.send({ t: 'next' })}>Next round</button> : me.includes(s.host) ? <button class="go" onClick={() => link.current?.send({ t: 'start' })}>Play again</button> : <p>{s.seats[s.host]?.name} can start another match.</p>}
       {!TV && <button class="quiet" onClick={() => out()}>Leave</button>}
     </section>}
   </>
+}
+/** "Alex wins" or "Alex and Gary win". */
+const names = (s: State, f: (i: number) => boolean) => { const l = s.seats.flatMap((x, i) => (x && f(i) ? [x.name] : [])); return l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]} win` : `${l[0]} wins` }
+/** What this round is about. */
+function Game({ s }: { s: State }) {
+  const m = mode(s.mode), on = (t: number) => s.seats.flatMap((x, i) => (x && s.teams[i] === t ? [x.name] : [])).join(' and ')
+  return <p class="game"><b>{m.name}</b>{s.mode === 'theme' ? <>Every weapon has to fit: <em>{s.theme}</em></> : s.mode === 'boss' ? <>Everyone against <em>{s.seats[s.boss]?.name}</em></> : s.mode === 'teams' ? <><em>{on(0)}</em> against <em>{on(1)}</em></> : m.text}</p>
 }
 type Send = (m: import('../shared/net.ts').ToServer) => void
 function Lobby({ s, me, send, out, dress }: { s: State; me: number[]; send: Send; out: () => void; dress: (i: number) => void }) {
@@ -112,6 +120,7 @@ function Lobby({ s, me, send, out, dress }: { s: State; me: number[]; send: Send
     <header><h2>Room <b>{s.code}</b></h2><button onClick={share}>{copied ? 'Copied' : 'Send the link'}</button></header>
     <ol>{Array.from({ length: SEATS }, (_, i) => { const x = s.seats[i]; return x ? <li key={i} style={{ '--c': hue(x.look) }}><i class="dot" /><b>{x.name}</b><small>{x.bot ? 'house robot' : i === s.host ? 'host' : me.includes(i) ? 'this device' : ''}</small>{(me.includes(i) || (host && x.bot)) && <button aria-label={`Customize ${x.name}`} onClick={() => { wake(); dress(i) }}>Customize</button>}{(host || me.includes(i)) && i !== s.host && <button aria-label={`Remove ${x.name}`} onClick={() => send({ t: 'kick', i })}>Remove</button>}</li> : <li key={i} class="empty"><i class="dot" />Empty spot</li> })}</ol>
     {n < SEATS && (extra === null ? <div class="adds"><button onClick={() => setExtra('')}>Add someone on this device</button>{host && <button onClick={() => send({ t: 'bot' })}>Add a house robot</button>}</div> : <form class="adds" onSubmit={(e) => { e.preventDefault(); if (extra.trim()) send({ t: 'add', name: extra, look: random() }); setExtra(null) }}><input ref={(e) => { if (e && !extra) e.focus() }} aria-label="Their name" placeholder="Their name" maxLength={14} value={extra} onInput={(e) => setExtra(e.currentTarget.value)} /><button type="submit">Add</button></form>)}
+    <div class="modes"><label for="m">Game</label>{host ? <select id="m" value={s.choice} onChange={(e) => send({ t: 'mode', id: e.currentTarget.value })}>{[MIX, ...MODES].map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select> : <b>{s.choice === MIX.id ? MIX.name : mode(s.choice).name}</b>}<p>{s.choice === MIX.id ? MIX.text : mode(s.choice).text}{s.choice !== MIX.id && mode(s.choice).need > n && n > 1 ? ' House robots fill the empty spots.' : ''}</p></div>
     {host ? <button class="go" disabled={n < 2} onClick={() => { wake(); send({ t: 'start' }) }}>{n < 2 ? 'Needs 2 fighters' : 'Start'}</button> : <p>{s.seats[s.host]?.name} starts the match.</p>}
     <p class="rule">First to {WINS} rounds wins. Better ideas hit a little harder. A new place and a new twist every round.</p>
     <div class="adds"><button onClick={() => openTv(s.code)}>Open the TV screen</button><button class="quiet" onClick={out}>Leave</button></div>
@@ -122,6 +131,7 @@ function Pick({ s, me, send }: { s: State; me: number[]; send: Send }) {
   const mine = me.filter((i) => s.seats[i] && s.votes[i] < 0), i = mine[0], x = s.seats[i], left = useLeft(s.left, !!x), wait = s.seats.filter((q, k) => q && !q.bot && q.here && s.votes[k] < 0)
   return <section class="pick" style={{ '--c': x ? hue(x.look) : '#888' }}>
     <header><h2>{s.round > 1 ? 'Make it weirder' : 'Pick a twist'}</h2><p class="clock">{left}</p></header>
+    <Game s={s} />
     <p class="where"><b>{place(s.place).name}</b>{place(s.place).text}</p>
     <p class="ask">{x ? (me.length > 1 ? `${x.name}, vote for one. It lasts this round.` : 'Vote for one. It lasts this round.') : wait.length ? `Waiting for ${wait.map((q) => q!.name).join(', ')}` : 'Counting votes'}</p>
     <div class="cards">{s.offer.map((id, k) => <button key={id} disabled={!x} style={{ '--d': `${k * 60}ms` }} class={(twist(id)?.good ? 'good' : 'bad') + (s.votes.some((v, j) => v === k && me.includes(j)) ? ' mine' : '')} onClick={() => { wake(); sfx.tick(); send({ t: 'vote', i, k }) }}><Icon id={id} /><small>{twist(id)?.good ? 'Boon' : 'Curse'}</small><b>{twist(id)?.name}</b><span>{twist(id)?.text}</span><i>{s.votes.map((v, j) => v === k && s.seats[j] && <em key={j} title={s.seats[j]!.name} style={{ background: hue(s.seats[j]!.look) }} />)}</i></button>)}</div>
@@ -138,6 +148,7 @@ function Type({ s, me, send }: { s: State; me: number[]; send: Send }) {
   return <section class="type" style={{ '--c': x ? hue(x.look) : '#888' }}>
     {fresh && <div class="fresh"><Icon id={fresh.id} /><p><b>{fresh.name}</b>{fresh.text}</p></div>}
     {s.twists.length > 1 && <Active l={s.twists.slice(0, -1)} />}
+    <Game s={s} />
     <p class="where"><b>{place(s.place).name}</b>{place(s.place).text}</p>
     <p class="clock">{left}</p>
     {x ? <form onSubmit={(e) => { e.preventDefault(); if (text.trim()) { wake(); send({ t: 'weapon', i, text }) } }}>
@@ -153,9 +164,9 @@ function Card({ w, name, color }: { w: Weapon; name: string; color: string }) {
   return <section class="card" style={{ '--c': color }}><p class="who">{name}</p><h2>{w.name}</h2><p class="line">{w.line}</p><div class="bars"><Bar n="Weight" v={(w.mass - 1) / 4.2} /><Bar n="Sharp" v={w.sharp} /><Bar n="Idea" v={w.idea / 10} /></div><ul class="kit">{w.effect !== 'none' && <li><b>Hit</b>{DOES[w.effect]}</li>}{w.off && <li><b>{w.off.kind === 'shield' ? 'Shield' : 'Left hand'}</b>{w.off.name}</li>}{w.armor && <li><b>Armor</b>{w.armor.name}</li>}{w.pet && <li><b>Pet</b>{w.pet.name}</li>}{w.spell && <li><b>Spell</b>{w.spell.name}</li>}</ul></section>
 }
 function Hud({ s }: { s: State }) {
-  const ids = s.seats.flatMap((x, i) => (x && s.weapons[i] ? [i] : [])), bars = useRef<(HTMLElement | null)[]>([]), tags = useRef<(HTMLElement | null)[]>([])
-  useEffect(() => { let id = 0; const f = () => { id = requestAnimationFrame(f); ids.forEach((_, k) => { const g = view.fight?.f[k], b = bars.current[k], t = tags.current[k]; if (b && g) { b.style.transform = `scaleX(${Math.max(0, g.hp / 100)})`; b.parentElement!.parentElement!.classList.toggle('dead', g.dead) } if (t) { const p = view.tag(k); t.style.opacity = p ? '1' : '0'; if (p) t.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) translate(-50%, -100%)` } }) }; f(); return () => cancelAnimationFrame(id) }, [ids.join()])
-  return <><div class="hud">{ids.map((i, k) => <div style={{ '--c': hue(s.seats[i]!.look) }}><p><b>{s.seats[i]!.name}</b><Pips n={s.seats[i]!.wins} /></p><i class="hp"><em ref={(e) => { bars.current[k] = e }} /></i><small>{s.weapons[i]!.name}</small></div>)}{s.twists.length > 0 && <Active l={s.twists} />}</div>{ids.map((i, k) => <span class="tag" style={{ '--c': hue(s.seats[i]!.look) }} ref={(e) => { tags.current[k] = e }}>{s.seats[i]!.name}</span>)}</>
+  const ids = s.seats.flatMap((x, i) => (x && s.weapons[i] ? [i] : [])), bars = useRef<(HTMLElement | null)[]>([]), tags = useRef<(HTMLElement | null)[]>([]), extra = useRef<(HTMLElement | null)[]>([])
+  useEffect(() => { let id = 0; const f = () => { id = requestAnimationFrame(f); ids.forEach((_, k) => { const g = view.fight?.f[k], b = bars.current[k], t = tags.current[k]; if (b && g) { b.style.transform = `scaleX(${Math.max(0, g.hp / 100)})`; b.parentElement!.parentElement!.classList.toggle('dead', g.dead) } const x = extra.current[k], f = view.fight; if (x && f) { const w = f.mode === 'hill' ? `${Math.min(HILL.win, f.hold[f.team[k]] ?? 0).toFixed(1)} of ${HILL.win}` : f.bomb?.i === k ? `Bomb ${Math.max(0, Math.ceil(f.bomb.t))}` : f.boss === k ? 'Boss' : ''; if (x.textContent !== w) x.textContent = w; x.classList.toggle('hot', f.bomb?.i === k || (f.mode === 'hill' && f.holder === f.team[k])) } if (t) { const p = view.tag(k); t.style.opacity = p ? '1' : '0'; if (p) t.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) translate(-50%, -100%)` } }) }; f(); return () => cancelAnimationFrame(id) }, [ids.join()])
+  return <><div class="hud">{ids.map((i, k) => <div class={s.mode === 'teams' ? `team${s.teams[i]}` : ''} style={{ '--c': hue(s.seats[i]!.look) }}><p><b>{s.seats[i]!.name}</b><Pips n={s.seats[i]!.wins} /></p><i class="hp"><em ref={(e) => { bars.current[k] = e }} /></i><small>{s.weapons[i]!.name}</small><strong ref={(e) => { extra.current[k] = e }} /></div>)}{s.mode !== 'classic' && <ul class="active"><li class="now">{mode(s.mode).name}</li></ul>}{s.twists.length > 0 && <Active l={s.twists} />}</div>{ids.map((i, k) => <span class={`tag${s.mode === 'teams' ? ` team${s.teams[i]}` : ''}`} style={{ '--c': hue(s.seats[i]!.look) }} ref={(e) => { tags.current[k] = e }}>{s.seats[i]!.name}</span>)}</>
 }
 
 render(<App />, document.getElementById('app')!)

@@ -1,6 +1,7 @@
 // The big screen: a window with no controls that watches a room. Opens at /?tv (makes a room) or /?tv=ABCD.
 import { useEffect, useState } from 'preact/hooks'
 import { SEATS, WINS, type State } from '../shared/net.ts'
+import { MIX, mode } from '../shared/modes.ts'
 import { hue } from './render/view.ts'
 import { hush, running, soundOn, wake } from './sfx.ts'
 
@@ -52,6 +53,7 @@ export function TvLobby({ s }: { s: State }) {
     <h1>Dumb Weapons</h1>
     <div class="join"><Code url={`${location.origin}/?r=${s.code}`} /><div><p>Scan to join, or go to</p><p class="url">{location.host}</p><p>Room code</p><p class="big">{s.code}</p></div></div>
     <ol>{Array.from({ length: SEATS }, (_, i) => { const x = s.seats[i]; return <li key={i} class={x ? '' : 'empty'} style={x ? { '--c': hue(x.look) } : {}}><i class="dot" />{x?.name ?? 'Empty spot'}</li> })}</ol>
+    <p class="game"><b>{(s.choice === MIX.id ? MIX : mode(s.choice)).name}</b>{(s.choice === MIX.id ? MIX : mode(s.choice)).text}</p>
     <p>{n < 2 ? 'Needs 2 fighters' : `${s.seats[s.host]?.name ?? 'Someone'} starts the match`}</p>
   </main>
 }

@@ -4,6 +4,7 @@ import R from '@dimforge/rapier3d-deterministic-compat'
 import { item, type Weapon, type V3, type Ammo, type Effect, type Move, type Temper } from './weapon.ts'
 import type { Twist } from './twists.ts'
 import { place, type Place } from './places.ts'
+import { HILL, type Rules } from './modes.ts'
 
 export const DT = 1 / 120, RADIUS = 5.6, CHEW = -1.55
 export const ready = () => R.init()
@@ -27,6 +28,7 @@ export const BODY: { at: V3; m: number; i: number; self: V3; par: V3 }[] = [
 const HAND: V3 = [0, -0.17, 0]
 
 export type Ev =
+  | { k: 'bomb'; i: number; at: V3 }
   | { k: 'hit'; i: number; by: number; part: number; at: V3; dir: V3; dmg: number; sharp: number; fx: string }
   | { k: 'cut'; i: number; part: number; at: V3 }
   | { k: 'pop'; i: number; at: V3 }
@@ -181,10 +183,15 @@ function keyed(k: Key[], t: number): Key { for (let i = 1; i < k.length; i++) if
 export class Fight {
   world: R.World; q: R.EventQueue; f: Fighter[] = []; shots: Shot[] = []; zones: Zone[] = []; ev: Ev[] = []; t = 0
   over = false; winner = -1; overAt = 0
+  /** The game mode: teams, who is the boss, seconds each team held the ring and who has it now, and the bomb (t: seconds left, cd: until it can be passed on). */
+  mode: string; team: number[]; boss: number; hold: number[]; holder = -1; bomb: { i: number; t: number; cd: number } | null = null; private nextBomb = 1.2
+  ally(a: number, b: number) { return this.team[a] === this.team[b] }
+  won(i: number) { return this.over && this.winner >= 0 && this.ally(i, this.winner) }
   vacuum: Vacuum | null = null; mines: { x: number; z: number; on: boolean }[] = []; falling: Falling[] = []; private tw: Set<string>; private g = 16; private spite: { t: number; i: number }[] = []; private nextAnvil = 2; private nextBolt = 2.6; private ripped = false
   place: Place; things: Thing[] = []; rollers: Roller[] = []; packs: Pack[] = []; saws: { x: number; z: number; a: number; cd: number }[] = []; gust: V3 = [0, 0, 0]; private next: Record<string, number> = { roll: 3, pack: 3.5, geyser: 3, meteor: 2.5, goose: 2.2, gust: 1.5, shark: 3 }; private thingOf = new Map<number, [Thing, number]>(); private hot: number[] = []; private anser: Ammo | null = null; private R: number; private boxy: boolean
   private s: number; private own = new Map<number, [number, number]>(); private shotOf = new Map<number, Shot>(); private ground = -1; private v: { l: V3; a: V3 }[][] = []
-  constructor(weapons: Weapon[], seed: number, twists: readonly (Twist | string)[] = [], where = 'stadium', dances: number[] = []) {
+  constructor(weapons: Weapon[], seed: number, twists: readonly (Twist | string)[] = [], where = 'stadium', dances: number[] = [], rules: Rules = {}) {
+    this.mode = rules.mode ?? 'classic'; this.team = weapons.map((_, i) => rules.teams?.[i] ?? i); this.boss = rules.boss ?? -1; this.hold = weapons.map(() => 0)
     this.tw = new Set(twists); this.place = place(where); this.R = this.place.size; this.boxy = !!this.place.room; this.g = this.place.gravity ?? 16; if (this.tw.has('moon')) this.g = 5; if (this.tw.has('heavy')) this.g = 28
     this.s = seed | 0; this.world = new R.World({ x: 0, y: -this.g, z: 0 }); this.world.timestep = DT; this.world.numSolverIterations = 6; this.q = new R.EventQueue(true)
     this.ground = this.world.createCollider((this.boxy ? R.ColliderDesc.cuboid(this.R + 0.6, 1, this.R + 0.6) : R.ColliderDesc.cylinder(1, this.R)).setTranslation(0, -1, 0).setFriction(0.9).setCollisionGroups(0x80000fff | 0)).handle
@@ -236,7 +243,7 @@ export class Fight {
     const pairs: [number, number][] = []
     this.q.drainCollisionEvents((a, b, start) => { if (start) pairs.push([a, b]) })
     for (const [a, b] of pairs) this.touch(a, b)
-    this.keep(); this.pit(); this.finish()
+    this.keep(); this.pit(); this.game(); this.finish()
   }
   /** Nothing ever gets through or over a wall, however hard it was hit. The physics alone let fast pieces skip through. */
   private keep() {
@@ -258,7 +265,7 @@ export class Fight {
     const me = this.pos(f, PELVIS)
     if (f.foe < 0 || this.f[f.foe].dead || (f.think -= DT) <= 0) {
       f.think = 1.5 + this.rnd(); let best = 1e9; f.foe = -1
-      for (const o of this.f) if (o !== f && !o.dead) { const p = this.pos(o, PELVIS), d = len(p[0] - me[0], 0, p[2] - me[2]) + this.rnd() * 1.5; if (d < best) { best = d; f.foe = o.i } }
+      for (const o of this.f) if (!this.ally(o.i, f.i) && !o.dead) { const p = this.pos(o, PELVIS), d = len(p[0] - me[0], 0, p[2] - me[2]) + this.rnd() * 1.5; if (d < best) { best = d; f.foe = o.i } }
       if (this.rnd() < 0.4) f.side = -f.side
     }
     const armed = this.armed(f), legs = this.legs(f)
@@ -271,6 +278,8 @@ export class Fight {
       const go = clamp((d - want) * 2.2, -1, 1), circle = f.atk ? 0.15 : tm.circle
       let sp = (armed ? 3.3 : 4) * tm.speed * (1.12 - f.w.mass * 0.05) * (1 - (f.w.armor?.weight ?? 0) * 0.14) * (this.tw.has('boots') ? 1.35 : 1) * (f.taunt > 0 ? 0.2 : 1); if (f.atk) sp *= f.atk.kind === 'spin' ? 1 : f.atk.kind === 'guard' ? 0.35 : f.atk.kind === 'snipe' ? 0.15 : 0.8
       vx = (nx * go + nz * circle * f.side) * sp; vz = (nz * go - nx * circle * f.side) * sp
+      if (this.bomb?.i === f.i) { vx *= 1.3; vz *= 1.3 }
+      if (this.mode === 'hill') { const l = len(me[0], 0, me[2]); if (l > 1) { vx -= (me[0] / l) * 1.8; vz -= (me[2] / l) * 1.8 } }
       // Keep off the edge, but not perfectly.
       const [r, ox, oz] = this.out(me[0], me[2]), near2 = this.boxy ? 0.9 : 2; if (r > this.R - near2) { const k = (r - this.R + near2) * 3.2; vx -= ox * k; vz -= oz * k }
       if (f.hp < 70) for (const p of this.packs) { const x = p.x - me[0], z = p.z - me[2], l = len(x, 0, z) || 1; if (p.on && p.t > 0.6 && l < 3.5 && !f.atk) { vx = (x / l) * sp; vz = (z / l) * sp; break } }
@@ -316,7 +325,7 @@ export class Fight {
     if (f.down > 0) { f.down -= DT; f.up = Math.max(0.03, f.up - DT * 9) } else f.up = Math.min(1, f.up + DT * 1.7)
   }
   private status(f: Fighter) {
-    const tick = (k: 'burn' | 'poison' | 'swarm' | 'bleed', dps: number, how: How) => { if (f[k] > 0 && !f.dead) { f[k] -= DT; f.hp -= dps * DT; if (f.hp <= 0) this.die(f, f.lastBy, how, this.pos(f, CHEST)) } }
+    const tick = (k: 'burn' | 'poison' | 'swarm' | 'bleed', dps: number, how: How) => { if (f[k] > 0 && !f.dead) { f[k] -= DT; f.hp -= (dps * DT) / this.guard(f); if (f.hp <= 0) this.die(f, f.lastBy, how, this.pos(f, CHEST)) } }
     tick('burn', 2.3, 'burned'); tick('poison', 2.1, 'poisoned'); tick('swarm', 1.9, 'stung'); tick('bleed', 2.4, 'bled out')
     f.ice -= DT; f.goo -= DT; if (this.tw.has('regen') && !this.over) f.hp = Math.min(100, f.hp + 1.1 * DT)
     if (f.shock > 0) { f.shock -= DT; for (let p = 1; p < 11; p++) if (this.on(f, p)) { const k = BODY[p].i * 9; f.b[p].applyTorqueImpulse({ x: (this.rnd() - 0.5) * k, y: (this.rnd() - 0.5) * k, z: (this.rnd() - 0.5) * k }, true) } }
@@ -545,9 +554,14 @@ export class Fight {
     this.hurt(o, to[1], f, at, [d[0] / n, d[1] / n, d[2] / n], (second ? f.w.off!.dmg : this.dmg(f, a)) * k, (second ? 0.6 : kick ? 1.9 : a.kind === 'yank' ? 1.5 : a.kind === 'uppercut' ? 1.35 : a.kind === 'flurry' ? 0.55 : 1) * k, ram ? { fx: 'none', sharp: 0, mass: 2 } : second ? { fx: f.w.off!.effect, sharp: f.w.off!.sharp, mass: 2 } : this.src(f))
   }
   private hurt(f: Fighter, part: number, by: Fighter | null, at: V3, dir: V3, dmg: number, force: number, src: Src) {
+    if (by && by !== f && this.ally(by.i, f.i)) return
     let { fx } = src; const { sharp, mass } = src, direct = !!by && by !== f && !by.dead && !f.dead && !this.over
     dmg *= (part === HEAD ? 1.55 : part >= UARM_R ? 0.85 : 1) * (0.85 + this.rnd() * 0.3) * (this.t > 45 ? 1 + (this.t - 45) / 9 : 1)
     if (this.tw.has('glass')) dmg *= 2; if (part === HEAD && this.tw.has('heads')) dmg *= 1.25; if (this.tw.has('moon')) force *= 1.35
+    if (this.boss >= 0 && f.i === this.boss) { const n = this.f.length - 1; dmg /= this.guard(f); force *= n > 2 ? 0.45 : 0.55 }
+    if (this.boss >= 0 && by?.i === this.boss) { dmg *= 1.25; force *= 1.3 }
+    if (this.mode === 'hill') dmg *= 0.6; if (this.mode === 'bomb') dmg *= 0.4; if (this.mode === 'sumo') { dmg *= 0.14; force *= 0.85 + this.t / 14 }
+    if (this.bomb && this.bomb.cd <= 0 && by?.i === this.bomb.i && !by.dead && by !== f && !f.dead) { this.bomb.i = f.i; this.bomb.cd = 0.9; this.ev.push({ k: 'bomb', i: f.i, at }) }
     if (direct) {
       if (this.tw.has('sauce') && fx === 'none') fx = SURPRISE[Math.floor(this.rnd() * SURPRISE.length)]
       if (this.tw.has('laststand')) dmg *= 1 + ((100 - by.hp) / 100) * 0.9
@@ -686,6 +700,23 @@ export class Fight {
     this.blast(at, null, 'explode'); if (this.over) return
     for (const f of this.f) { const c = this.pos(f, PELVIS), x = c[0] - at[0], z = c[2] - at[2], l = len(x, 0, z) || 1; if (f.dead || l > range) continue; const legs = [LLEG_R, LLEG_L, ULEG_R, ULEG_L].filter((p) => this.on(f, p)), p = at[1] < 0.3 && legs.length ? legs[Math.floor(this.rnd() * legs.length)] : CHEST; this.hurt(f, p, null, this.pos(f, p), [(x / l) * 0.7, 0.8, (z / l) * 0.7], dmg * (1.2 - (l / range) * 0.5), 0.9, { fx: 'fire', sharp: 0.3, mass: 4 }) }
   }
+  // ---- game modes ----
+  private game() {
+    if (this.over) return; const live = this.f.filter((f) => !f.dead)
+    if (this.mode === 'hill') {
+      const inside = live.filter((f) => { const p = this.pos(f, PELVIS); return p[1] > 0 && len(p[0], 0, p[2]) < HILL.r }), t = inside.length ? this.team[inside[0].i] : -1; this.holder = t >= 0 && inside.every((f) => this.team[f.i] === t) ? t : -1
+      if (this.holder >= 0 && (this.hold[t] += DT) >= HILL.win) this.end(inside[0].i)
+    }
+    if (this.mode === 'bomb') {
+      const b = this.bomb
+      if (!b) { if (this.t > this.nextBomb && live.length > 1) { const i = live[Math.floor(this.rnd() * live.length)].i; this.bomb = { i, t: 11 + this.rnd() * 5, cd: 0.5 }; this.ev.push({ k: 'bomb', i, at: this.pos(this.f[i], CHEST) }) } return }
+      b.cd -= DT; const f = this.f[b.i]; if (f.dead) { this.bomb = null; this.nextBomb = this.t + 1.5; return }
+      if ((b.t -= DT) <= 0) { const at = this.pos(f, CHEST); this.bomb = null; this.nextBomb = this.t + 2; f.lives = 0; this.ev.push({ k: 'blast', at, fx: 'explode' }); this.die(f, -1, 'exploded', at) }
+    }
+  }
+  /** How much less everything hurts the boss: enough to take on everyone at once. */
+  private guard(f: Fighter) { return f.i === this.boss ? 0.3 + (this.f.length - 1) * 0.95 : 1 }
+  private end(i: number) { this.over = true; this.overAt = this.t; this.winner = i; this.bomb = null; for (const f of this.f) f.burn = f.poison = f.swarm = f.bleed = 0 }
   // ---- the pit ----
   private pit() {
     for (const f of this.f) if (f.spat > 0) { f.spat -= DT; const c = this.pos(f, CHEST), r = len(c[0], 0, c[2]) || 1; if (c[1] > 0.35 && r > this.R - 1.6) for (let p = 0; p < f.b.length; p++) if (this.on(f, p)) this.push(f, p, [(-c[0] / r) * 15 * DT, 0, (-c[2] / r) * 15 * DT]) }
@@ -695,7 +726,7 @@ export class Fight {
         if (f.spat > 0) continue
         // It eats one arm or leg and throws the rest back. Without any left, that was it. The winner is only thrown back.
         const limbs = [LLEG_R, LLEG_L, FARM_L, ULEG_R, ULEG_L, UARM_L, FARM_R, UARM_R].filter((q) => this.on(f, q)), q = p >= UARM_R && p < WEAPON ? p : limbs[0]; if (!this.over) f.hp -= 9
-        if (this.over || (q !== undefined && f.hp > 0)) {
+        if (this.over || (q !== undefined && f.hp > 0 && this.mode !== 'sumo')) {
           const c = this.pos(f, q ?? p); if (!this.over && q !== undefined) { this.cut(f, q); f.bleed += 1 } for (let k = 0; k < 11; k++) if (!this.on(f, k) && !f.gone[k] && (k === q || PARENT[k] === q)) { this.ev.push({ k: 'chew', i: f.i, part: k, at: this.pos(f, k) }); this.remove(f, k) }
           const r = len(c[0], 0, c[2]) || 1; for (let k = 0; k < f.b.length; k++) if (this.on(f, k)) f.b[k].setLinvel({ x: (-c[0] / r) * 0.8, y: 10.6 * Math.sqrt(this.g / 16), z: (-c[2] / r) * 0.8 }, true)
           f.spat = this.g < 10 ? 2.6 : 1.5; f.down = 1.1; f.up = 0.05; f.atk = null; continue
@@ -712,9 +743,9 @@ export class Fight {
     if (this.over) return
     const left = this.f.filter((f) => !f.dead)
     // Nobody waits forever: after 75 seconds everyone is bleeding.
-    if (this.t > 75 && left.length > 1) for (const f of left) f.bleed = Math.max(f.bleed, 1)
-    if (left.length > 1 || (left.length && this.spite.some((s) => s.t > 0))) return
-    this.over = true; this.overAt = this.t; for (const f of this.f) f.burn = f.poison = f.swarm = f.bleed = 0
+    if (this.t > 75 && left.length > 1 && this.mode !== 'hill') for (const f of left) f.bleed = Math.max(f.bleed, 1)
+    if (left.some((f) => !this.ally(f.i, left[0].i)) || (left.length && this.spite.some((s) => s.t > 0))) return
+    this.end(-1)
     // If the last two went down together, whoever died later wins.
     this.winner = left.length ? left[0].i : this.f.reduce((a, b) => (b.deadAt > a.deadAt ? b : a)).i
   }

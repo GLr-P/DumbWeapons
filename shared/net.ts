@@ -7,6 +7,8 @@ export interface State { code: string; phase: Phase; round: number; seats: (Seat
   /** Twists to choose from, who chose which (-1: not yet), and all that count now, newest last. */
   offer: string[]; votes: number[]; twists: string[]
   /** Where this round is fought. */
-  place: string }
-export type ToServer = { t: 'join'; token: string; name: string; watch?: boolean; look?: unknown } | { t: 'add'; name: string; look?: unknown } | { t: 'look'; i: number; look: unknown } | { t: 'bot' } | { t: 'kick'; i: number } | { t: 'start' } | { t: 'weapon'; i: number; text: string } | { t: 'done'; round: number; winner: number } | { t: 'vote'; i: number; k: number } | { t: 'next' } | { t: 'leave' } | { t: 'ping' }
+  place: string
+  /** What the host chose ('mix' or a mode), what this round is, and its details by seat. */
+  choice: string; mode: string; theme: string; boss: number; teams: number[] }
+export type ToServer = { t: 'join'; token: string; name: string; watch?: boolean; look?: unknown } | { t: 'add'; name: string; look?: unknown } | { t: 'look'; i: number; look: unknown } | { t: 'bot' } | { t: 'kick'; i: number } | { t: 'start' } | { t: 'weapon'; i: number; text: string } | { t: 'done'; round: number; winner: number } | { t: 'vote'; i: number; k: number } | { t: 'next' } | { t: 'mode'; id: string } | { t: 'leave' } | { t: 'ping' }
 export type ToClient = { t: 'state'; s: State; me: number[] } | { t: 'no'; why: string } | { t: 'pong' }

@@ -2,8 +2,9 @@
 import { clean, trim, type Weapon } from '../shared/weapon.ts'
 import { PRESETS } from '../shared/presets.ts'
 import { deal, some } from '../shared/twists.ts'
-import { PLACES } from '../shared/places.ts'
+import { place, PLACES } from '../shared/places.ts'
 import { random, tidyLook } from '../shared/look.ts'
+import { MIX, MODES, mode, THEMES } from '../shared/modes.ts'
 import { wordy } from './words.ts'
 import { FIGHT_SECONDS, PICK_SECONDS, SEATS, TYPE_SECONDS, WINS, type Phase, type Seat, type State, type ToClient, type ToServer } from '../shared/net.ts'
 interface Full extends Seat { token: string; weapon: Weapon | null; busy: boolean; vote: number }
@@ -12,11 +13,14 @@ const STRAYS = ['dog', 'cat', 'goose', 'crab', 'chicken', 'frog', 'penguin', 'pi
 const tidy = (s: unknown, n: number) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n)
 export class Game {
   seats: (Full | null)[] = Array.from({ length: SEATS }, () => null); phase: Phase = 'lobby'; round = 0; winner = -1; seed = 0; plain = false; private until = 0; private done = new Map<string, number>(); private firstDone = 0; private used = new Set<number>(); made = 0; watchers = new Set<string>(); private alone = 0; offer: string[] = []; twists: string[] = []; place = 'stadium'; private places: string[] = []
+  choice = MIX.id; mode = 'classic'; theme = ''; boss = -1; private bag: string[] = []; private themes: string[] = []
   readonly code: string; private send: (token: string, m: ToClient) => void; private forge: (text: string) => Promise<unknown>; private now: () => number
   constructor(code: string, send: (token: string, m: ToClient) => void, forge: (text: string) => Promise<unknown>, now = () => Date.now()) { this.code = code; this.send = send; this.forge = forge; this.now = now }
   private tokens() { return [...new Set(this.seats.flatMap((s) => (s && !s.bot && s.here ? [s.token] : [])))] }
   private host() { return this.seats.findIndex((s) => s && !s.bot && s.here) }
-  state(): State { return { code: this.code, phase: this.phase, round: this.round, host: this.host(), left: Math.max(0, this.until - this.now()), seed: this.seed, winner: this.winner, plain: this.plain, offer: this.phase === 'pick' ? this.offer : [], votes: this.seats.map((s) => s?.vote ?? -1), twists: this.twists, place: this.place, weapons: this.phase === 'fight' || this.phase === 'over' ? this.gear() : [], seats: this.seats.map((s) => s && { name: s.name, color: s.color, look: s.look, wins: s.wins, here: s.here, bot: s.bot, ready: s.ready }) } }
+  state(): State { return { code: this.code, phase: this.phase, round: this.round, host: this.host(), left: Math.max(0, this.until - this.now()), seed: this.seed, winner: this.winner, plain: this.plain, offer: this.phase === 'pick' ? this.offer : [], votes: this.seats.map((s) => s?.vote ?? -1), twists: this.twists, place: this.place, choice: this.choice, mode: this.mode, theme: this.theme, boss: this.boss, teams: this.teams(), weapons: this.phase === 'fight' || this.phase === 'over' ? this.gear() : [], seats: this.seats.map((s) => s && { name: s.name, color: s.color, look: s.look, wins: s.wins, here: s.here, bot: s.bot, ready: s.ready }) } }
+  /** Two on two: the first two seats against the other two. */
+  private teams() { const l = this.seats.flatMap((s, i) => (s ? [i] : [])); return this.seats.map((_, i) => (this.mode === 'boss' ? (i === this.boss ? 1 : 0) : this.mode === 'teams' ? (l.indexOf(i) < 2 ? 0 : 1) : i)) }
   tell(only?: string) { const s = this.state(); for (const t of only ? [only] : [...this.tokens(), ...this.watchers]) this.send(t, { t: 'state', s, me: this.seats.flatMap((x, i) => (x && !x.bot && x.token === t ? [i] : [])) }) }
   /** With "Wrong Order" everyone fights with what the player before them made. */
   private gear() { const l = this.seats.flatMap((s, i) => (s ? [i] : [])); return this.seats.map((s, i) => (s ? this.seats[this.twists.includes('swap') ? l[(l.indexOf(i) + l.length - 1) % l.length] : i]?.weapon ?? null : null)) }
@@ -41,37 +45,49 @@ export class Game {
     if (this.phase !== 'lobby' && this.seats.filter(Boolean).length < 2) this.lobby()
     this.check(); this.tell()
   }
-  private lobby() { this.phase = 'lobby'; this.round = 0; this.twists = []; this.offer = []; this.winner = -1; this.seats.forEach((s, i) => { if (!s) return; s.wins = 0; s.ready = false; s.weapon = null; if (!s.bot && !s.here) this.seats[i] = null }) }
+  private lobby() { this.phase = 'lobby'; this.round = 0; this.twists = []; this.offer = []; this.winner = -1; this.mode = 'classic'; this.theme = ''; this.boss = -1; this.bag = []; this.seats.forEach((s, i) => { if (!s) return; s.wins = 0; s.ready = false; s.weapon = null; if (!s.bot && !s.here) this.seats[i] = null }) }
   handle(token: string, m: ToServer) {
     const host = this.seats[this.host()]?.token === token
     if (m.t === 'add' && this.phase === 'lobby') { this.sit(token, m.name, false, m.look ?? random()); this.tell() }
     // Not in the middle of a fight: every screen has to show the same robot.
     if (m.t === 'look' && this.phase === 'lobby') { const s = this.seats[m.i]; if (s && (s.token === token || (s.bot && host))) { s.look = tidyLook(m.look, s.color); this.tell() } }
-    if (m.t === 'bot' && host && this.phase === 'lobby') { this.sit('bot', BOTS.find((b) => !this.seats.some((s) => s?.name === b)) ?? 'Spare', true); this.tell() }
+    if (m.t === 'mode' && host && this.phase === 'lobby' && (m.id === MIX.id || MODES.some((x) => x.id === m.id))) { this.choice = m.id; this.tell() }
+    if (m.t === 'bot' && host && this.phase === 'lobby') { this.bot(); this.tell() }
     if (m.t === 'kick' && this.phase === 'lobby') { const s = this.seats[m.i]; if (s && (host || s.token === token) && m.i !== this.host()) { this.seats[m.i] = null; if (!s.bot && !this.seats.some((x) => x?.token === s.token)) this.send(s.token, { t: 'no', why: 'removed' }); this.tell() } }
-    if (m.t === 'start' && host && (this.phase === 'lobby' || (this.phase === 'over' && this.champion())) && this.seats.filter(Boolean).length > 1) { this.lobby(); if (this.seats.filter(Boolean).length > 1) this.begin(); this.tell() }
+    if (m.t === 'start' && host && (this.phase === 'lobby' || (this.phase === 'over' && this.champion())) && this.seats.filter(Boolean).length > 1) { this.lobby(); if (this.seats.filter(Boolean).length > 1) { while (this.choice !== MIX.id && this.seats.filter(Boolean).length < mode(this.choice).need) this.bot(); this.begin() }; this.tell() }
     if (m.t === 'next' && this.phase === 'over' && !this.champion()) { this.begin(); this.tell() }
     if (m.t === 'vote' && this.phase === 'pick' && Number.isInteger(m.k) && this.offer[m.k]) { const s = this.seats[m.i]; if (s && s.token === token && !s.bot && s.vote < 0) { s.vote = m.k; this.check(); this.tell() } }
     if (m.t === 'weapon' && this.phase === 'type') { const s = this.seats[m.i], text = tidy(m.text, 70); if (s && s.token === token && !s.bot && !s.ready && text) { void this.make(s, text); this.check(); this.tell() } }
     if (m.t === 'done' && this.phase === 'fight' && m.round === this.round && this.seats[m.winner]) { this.done.set(token, m.winner); this.firstDone ||= this.now(); this.settle() }
   }
   champion() { return this.seats.some((s) => s && s.wins >= WINS) }
+  private bot() { this.sit('bot', BOTS.find((b) => !this.seats.some((s) => s?.name === b)) ?? 'Spare', true) }
+  /** What is played this round. A mix starts normal, then goes through everything that fits this many players. */
+  private rules() {
+    const l = this.seats.flatMap((s, i) => (s ? [i] : [])), fits = (id: string) => mode(id).need <= l.length
+    if (this.choice !== MIX.id) this.mode = fits(this.choice) ? this.choice : 'classic'
+    else if (this.round === 1) this.mode = 'classic'
+    else { this.bag = this.bag.filter(fits); if (!this.bag.length) this.bag = some(MODES.map((m) => m.id).filter((id) => fits(id) && id !== this.mode), MODES.length); this.mode = this.bag.pop()! }
+    this.boss = this.mode === 'boss' ? l[(this.round - 1) % l.length] : -1; if (!this.themes.length) this.themes = some(THEMES, THEMES.length); this.theme = this.mode === 'theme' ? this.themes.pop()! : ''
+  }
   private begin() {
     this.round++; this.winner = -1; this.plain = false; this.done.clear(); this.firstDone = 0; for (const s of this.seats) if (s) { s.vote = -1; s.ready = s.busy = false; s.weapon = null }
-    this.offer = deal(this.twists); if (!this.places.length) this.places = some(PLACES.map((p) => p.id).filter((p) => p !== this.place), PLACES.length); this.place = this.places.pop()!
+    this.offer = deal(this.twists); if (!this.places.length) this.places = some(PLACES.map((p) => p.id).filter((p) => p !== this.place), PLACES.length); this.place = this.places.pop()!; this.rules(); if (mode(this.mode).edge && place(this.place).room) this.place = some(PLACES.filter((p) => !p.room).map((p) => p.id), 1)[0]
     this.phase = 'pick'; this.until = this.now() + PICK_SECONDS * 1000; this.check()
   }
   /** Counts the votes. A tie, or no votes at all, is settled by luck. */
   private tally() { const n = this.offer.map((_, k) => this.seats.filter((s) => s && s.vote === k).length), top = Math.max(...n); this.twists = some(this.offer.filter((_, k) => n[k] === top), 1); this.type() }
   private type() {
     this.phase = 'type'; this.until = this.now() + TYPE_SECONDS * 1000
-    for (const s of this.seats) if (s) { s.ready = s.bot; s.busy = false; s.weapon = s.bot ? this.preset() : null }
+    for (const s of this.seats) if (s) { s.ready = s.bot; s.busy = false; s.weapon = s.bot && !this.theme ? this.preset() : null }
+    // House robots keep to the theme too, so theirs has to be made.
+    if (this.theme) for (const s of this.seats) if (s?.bot) void this.make(s, `something from ${this.theme}`)
     this.check()
   }
   private preset() { if (this.used.size >= PRESETS.length) this.used.clear(); const free = PRESETS.map((_, i) => i).filter((i) => !this.used.has(i)), i = free[Math.floor(Math.random() * free.length)]; this.used.add(i); return clean(this.dress(PRESETS[i]), PRESETS[i].name) }
   private async make(s: Full, text: string) {
     const round = this.round; s.ready = s.busy = true; this.made++; let w: Weapon
-    try { if (this.made > 240) throw new Error('enough for one room'); w = clean(this.dress(trim(await this.forge(text), text)), text) } catch (e) { console.warn('forge', String(e)); this.plain = true; w = clean(this.dress(wordy(text)), text) }
+    try { if (this.made > 240) throw new Error('enough for one room'); w = clean(this.dress(trim(await this.forge(this.theme ? `${text} (it must also clearly fit the theme "${this.theme}")` : text), text)), text) } catch (e) { console.warn('forge', String(e)); this.plain = true; w = clean(this.dress(wordy(text)), text) }
     if (round !== this.round || !s.busy) return
     s.weapon = w; s.busy = false; this.check(); this.tell()
   }
@@ -86,7 +102,7 @@ export class Game {
   private settle() {
     if (this.phase !== 'fight' || !this.done.size) return
     const all = this.tokens(); if (!all.every((t) => this.done.has(t)) && this.now() - this.firstDone < 9000) return
-    const w = this.done.get(this.seats[this.host()]?.token ?? '') ?? [...this.done.values()][0]; this.phase = 'over'; this.winner = w; if (this.seats[w]) this.seats[w]!.wins++; this.until = 0; this.tell()
+    const w = this.done.get(this.seats[this.host()]?.token ?? '') ?? [...this.done.values()][0]; this.phase = 'over'; this.winner = w; { const t = this.teams(); this.seats.forEach((s, i) => { if (s && t[i] === t[w]) s.wins++ }) } this.until = 0; this.tell()
   }
   tick() {
     // Only a big screen is left: after a while the room is free for new players.

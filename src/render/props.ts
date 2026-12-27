@@ -3,6 +3,7 @@ import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import type { Fight, Pack, Roller, Thing } from '../../shared/sim.ts'
 import { Mold, box, cyl, scrap } from './places.ts'
+import { HILL } from '../../shared/modes.ts'
 import { ball, join, lathe, taper } from './models.ts'
 const axis = new THREE.Vector3(), std = (color: string, metalness: number, roughness: number) => new THREE.MeshStandardMaterial({ color, metalness, roughness }), hot = (r: number, g: number, b: number) => new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b) })
 const TAU = Math.PI * 2
@@ -24,6 +25,7 @@ export class Props {
   private copy(k: string, f: (m: Mold) => void) { let g = this.models.get(k); if (!g) { const m = new Mold(); f(m); this.models.set(k, (g = m.build())) } const o = g.clone(); this.group.add(o); return o }
   group = new THREE.Group(); private free: { dispose(): void }[] = []; private vac: THREE.Group | null = null; private saw: THREE.Object3D | null = null; private mines: { g: THREE.Group; l: THREE.Mesh }[] = []; private anvils = new Map<object, THREE.Mesh>(); private ag: THREE.BufferGeometry; private am: THREE.Material
   constructor(f: Fight) {
+    this.modes(f)
     const put = (to: THREE.Object3D, g: THREE.BufferGeometry, m: THREE.Material) => { const o = new THREE.Mesh(g, m); o.castShadow = o.receiveShadow = true; to.add(o); this.free.push(g, m); return o }
     if (f.vacuum) {
       const g = (this.vac = new THREE.Group()), s = (this.saw = new THREE.Group())
@@ -41,7 +43,21 @@ export class Props {
     }
     this.ag = join([new RoundedBoxGeometry(0.62, 0.17, 0.26, 2, 0.02).translate(0, 0.42, 0), new THREE.ConeGeometry(0.125, 0.34, 16).rotateZ(Math.PI / 2).scale(1, 0.65, 1).translate(-0.46, 0.44, 0), new RoundedBoxGeometry(0.26, 0.24, 0.19, 2, 0.03).translate(0, 0.24, 0), new RoundedBoxGeometry(0.5, 0.13, 0.32, 2, 0.03).translate(0, 0.065, 0)]); this.am = std('#4a4f55', 0.85, 0.35); this.free.push(this.ag, this.am)
   }
+  /** The ring, the bomb and the crown of the game modes. */
+  private ring: THREE.Mesh | null = null; private bomb: THREE.Group | null = null; private lamp: THREE.Mesh | null = null; private crown: THREE.Group | null = null
+  private modes(f: Fight) {
+    const put = (to: THREE.Object3D, g: THREE.BufferGeometry, m: THREE.Material) => { const o = new THREE.Mesh(g, m); to.add(o); this.free.push(g, m); return o }
+    if (f.mode === 'hill') { this.ring = put(this.group, new THREE.RingGeometry(HILL.r - 0.09, HILL.r, 72).rotateX(-Math.PI / 2).translate(0, 0.02, 0), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 })) }
+    if (f.mode === 'bomb') { const g = (this.bomb = new THREE.Group()); put(g, new THREE.SphereGeometry(0.17, 24, 16), std('#16181c', 0.5, 0.3)); put(g, new THREE.CylinderGeometry(0.05, 0.06, 0.07, 16).translate(0, 0.18, 0), std('#8a9094', 0.9, 0.3)); put(g, taper([[0, 0.2, 0], [0.03, 0.27, 0], [0.09, 0.3, 0]], 0.012, 0.01), std('#c9a86a', 0, 0.9)); this.lamp = put(g, new THREE.SphereGeometry(0.035, 10, 8).translate(0.1, 0.31, 0), hot(9, 4, 0.8)); this.group.add(g) }
+    if (f.boss >= 0) { const g = (this.crown = new THREE.Group()), m = std('#e8b23a', 1, 0.2); put(g, new THREE.CylinderGeometry(0.17, 0.15, 0.08, 24, 1, true), m); m.side = THREE.DoubleSide; put(g, join([0, 1, 2, 3, 4, 5].map((i) => new THREE.ConeGeometry(0.05, 0.14, 8).translate(0, 0.1, 0.155).rotateY((i / 6) * TAU))), std('#e8b23a', 1, 0.2)); put(g, join([0, 1, 2].map((i) => new THREE.SphereGeometry(0.024, 10, 8).translate(0, 0, 0.17).rotateY((i / 3) * TAU))), hot(5, 0.3, 0.4)); this.group.add(g) }
+  }
+  private game(f: Fight, t: number) {
+    if (this.ring) (this.ring.material as THREE.MeshBasicMaterial).color.set(f.holder >= 0 ? '#3dff7a' : '#ffc02e').multiplyScalar(2.2)
+    if (this.bomb) { const b = f.bomb, g = this.bomb; g.visible = !!b; if (b) { const c = f.pos(f.f[b.i], f.f[b.i].gone[2] ? 1 : 2), s = 1 + Math.max(0, 1 - b.t / 5) * 0.35 * (0.5 + 0.5 * Math.sin(t * (b.t < 4 ? 26 : 10))); g.position.lerp(axis.set(c[0], c[1] + 0.8, c[2]), 0.35); g.scale.setScalar(s * 1.5); this.lamp!.visible = Math.sin(t * (b.t < 4 ? 34 : 13)) > -0.3 } }
+    if (this.crown) { const k = f.f[f.boss], o = k.b[2]; this.crown.visible = !k.gone[2]; if (!k.gone[2]) { const p = o.translation(), q = o.rotation(); this.crown.quaternion.set(q.x, q.y, q.z, q.w); this.crown.scale.setScalar(1.7); this.crown.position.set(0, 0.36, 0).applyQuaternion(this.crown.quaternion).add(axis.set(p.x, p.y, p.z)) } }
+  }
   update(f: Fight, t: number, sd: number) {
+    this.game(f, t)
     const v = f.vacuum; if (v && this.vac) { const p = v.b.translation(); this.vac.position.set(p.x, 0, p.z); let d = Math.atan2(v.vx, v.vz) - this.vac.rotation.y; d -= Math.round(d / 6.2832) * 6.2832; if (v.cd <= 0.5) this.vac.rotation.y += d * Math.min(1, sd * 8); this.saw!.rotation.y = -v.a * 2 }
     f.mines.forEach((m, i) => { this.mines[i].g.visible = m.on; this.mines[i].l.visible = Math.sin(t * 9 + i * 2) > 0 })
     for (const o of f.falling) if (o.what === 'anvil') { let a = this.anvils.get(o); if (!a) { a = new THREE.Mesh(this.ag, this.am); a.castShadow = true; a.rotation.y = o.x * 7; this.group.add(a); this.anvils.set(o, a) } const k = Math.min(1, o.t / 0.8), y = 9 * (1 - k * k); a.position.set(o.x, o.t > 2.6 ? -(o.t - 2.6) * 1.2 : y, o.z); a.visible = o.t < 3.2 }

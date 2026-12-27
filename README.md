@@ -7,6 +7,7 @@ Type a weapon, shield, armor, pet, spell or all of them. An AI builds it in 3D a
 ![Dumb Weapons](public/card.png)
 
 - Make a room and send the link, share one device, or play alone against a house robot.
+- Seven games: last one standing, hold the ring, pass the bomb, push everyone off, theme night, boss fight and two on two. Or let the game surprise you every round.
 - Before every round everyone votes for one of five twists (one leg, a vacuum with saw blades, falling anvils...). A new one replaces it every round.
 - You only pick the gear. The robots fight on their own.
 - First to 3 rounds wins.
