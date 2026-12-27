@@ -1,0 +1,7 @@
+# Only for trying AI models by hand: npx wrangler dev -c scripts/lab/pics.toml --port 5201. Never deployed.
+name = "dumbweapons-pics"
+main = "pics.ts"
+compatibility_date = "2026-10-01"
+[ai]
+binding = "AI"
+remote = true
