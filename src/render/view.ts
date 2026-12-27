@@ -18,7 +18,7 @@ import { sfx, setRate, setMotor } from '../sfx.ts'
 const EMPTY = new THREE.Group(), PETS = 13, FLOATS = 14 * 7
 /** The color of a player's name on the page: their paint, a bit lighter when it is nearly black. */
 export const hue = (l: Look | undefined) => (l ? (l.paint === 9 ? '#93a0b8' : PAINTS[l.paint]) : '#888')
-const P = (v: V3) => ({ x: v[0], y: v[1], z: v[2] }), R = Math.random, a3 = new THREE.Vector3(), b3 = new THREE.Vector3(), qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), UP = new THREE.Vector3(0, 1, 0)
+const P = (v: V3) => ({ x: v[0], y: v[1], z: v[2] }), R = Math.random, a3 = new THREE.Vector3(), a3b = new THREE.Vector3(), b3 = new THREE.Vector3(), qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), UP = new THREE.Vector3(0, 1, 0)
 /** A robot with everything it carries. */
 class Kit {
   bot: Robot; arm: Arm; off: Arm | null; pet: Arm | null; beam: Beam | null; all: THREE.Object3D[]; 
@@ -39,6 +39,8 @@ function swish(p: Float32Array, out: Float32Array) {
   for (let k = 0; k < 6; k++) out[o++] = p[(ROWS - 1) * 6 + k]
 }
 interface Body { kit: Kit; look: Look; sight: THREE.Mesh | null; bubble: THREE.Mesh | null; bend: THREE.Vector3; bv: THREE.Vector3; old: THREE.Vector3; bot: Robot; arm: Arm; pre: Float32Array; now: Float32Array; pain: number; bleed: { p: number; a: THREE.Vector3; t: number }[]; bees: { a: number; r: number; h: number; s: number }[]; trail: THREE.Mesh; tn: number; tp: Float32Array }
+/** Fights play a bit slower than real time, so people can see what happens. Only the playback: the fight itself stays the same. */
+const PACE = 0.78
 export class View {
   camera = new THREE.PerspectiveCamera(40, 1, 0.1, 60); scene = new THREE.Scene(); chamber = new Chamber(); gore = new Gore(this.chamber.floor); fight: Fight | null = null
   /** Moves the picture aside for a menu, as part of the screen: right and up. */
@@ -110,7 +112,7 @@ export class View {
   frame(dt: number) {
     const c = this.r.domElement; if (c.clientWidth !== this.cw || c.clientHeight !== this.ch) this.size()
     if (this.fight && this.mode === 'watch' && this.post.watch(dt)) this.size()
-    dt = Math.min(dt, 0.05); this.t += dt; let k = this.speed
+    dt = Math.min(dt, 0.05); this.t += dt; let k = this.speed * (this.fight ? PACE : 1)
     if (this.stop > 0) { this.stop -= dt; k *= 0.03 } else if (this.slow > 0) { this.slow -= dt; k *= this.slowTo }
     else this.slowTo = 1
     this.now += (k - this.now) * Math.min(1, dt * (k < this.now ? 60 : 9)); const sd = dt * this.now; setRate(this.now)
@@ -254,14 +256,22 @@ export class View {
       const k = 1 - Math.max(0, 1 - Math.max(0, s.t - 0.7) / 0.9) ** 3, far = (1.75 + (this.stage.w.reach > 1.35 ? 3.05 : 2.75) * k) * (this.camera.aspect < 0.8 ? 1.12 : 1); this.camera.position.set(-0.25 + 0.15 * k, 1.75 - 0.3 * k, far); this.camera.lookAt(-0.1 * k, 1.5 - 0.37 * k, 0); this.camera.position.y += (R() - 0.5) * this.shake; this.from.copy(this.camera.position); this.look.set(0, 1.2, 0); if (s.dance !== -1) { { const far = this.cw < 620 ? 6.6 : 3.6; this.camera.position.set(0, 1.35, far); this.camera.lookAt(0, this.cw < 620 ? 1.12 : 0.98, 0) } } return
     }
     if (f) {
-      const alive = f.f.filter((g) => !g.dead), who = alive.length ? alive : f.f; at.set(0, 0, 0); let n = 0; for (const g of who) { if (g.gone[CHEST]) continue; at.add(a3.fromArray(this.b[g.i].now, CHEST * 7)); n++ } if (n) at.divideScalar(n); at.y = Math.max(0.5, at.y * 0.85)
-      let spread = 0.8; for (const g of who) if (!g.gone[CHEST]) spread = Math.max(spread, a3.fromArray(this.b[g.i].now, CHEST * 7).distanceTo(at)); dist = 2.7 + spread * 1.6; high = 0.95 + spread * 0.6
+      const alive = f.f.filter((g) => !g.dead), who = (alive.length ? alive : f.f).filter((g) => !g.gone[CHEST]); let x0 = 9, x1 = -9, y0 = 9, y1 = -9, z0 = 9, z1 = -9; for (const g of who) { a3.fromArray(this.b[g.i].now, CHEST * 7); x0 = Math.min(x0, a3.x); x1 = Math.max(x1, a3.x); y0 = Math.min(y0, a3.y); y1 = Math.max(y1, a3.y); z0 = Math.min(z0, a3.z); z1 = Math.max(z1, a3.z) } if (who.length) at.set((x0 + x1) / 2, Math.max(0.5, ((Math.max(0, y0) + y1) / 2) * 0.85), (z0 + z1) / 2)
+      // Someone flew off: look at the pair from the side instead of along the line between them.
+      if (who.length === 2) { const p = this.b[who[0].i].now, q = this.b[who[1].i].now, k = CHEST * 7, dx = q[k] - p[k], dz = q[k + 2] - p[k + 2], l = Math.hypot(dx, dz); if (l > 2.2) { const c = Math.sin(this.ang) * dx / l + Math.cos(this.ang) * dz / l, s = Math.cos(this.ang) * dx / l - Math.sin(this.ang) * dz / l; if (Math.abs(c) > 0.25) this.ang -= dt * Math.sign(c * s || 1) * Math.min(1.1, (l - 2.2) * 0.45) * Math.abs(c) } }
+      let spread = 0.8; for (const g of who) spread = Math.max(spread, a3.fromArray(this.b[g.i].now, CHEST * 7).distanceTo(at)); dist = 2.7 + spread * 1.6; high = 0.95 + spread * 0.6; rate = 2.4 + Math.min(4, Math.max(0, spread - 1.4) * 2.2)
       if (this.focus && (this.focus.t -= dt) > 0) { const g = f.f[this.focus.i]; const p = this.b[g.i].now; at.lerp(a3.fromArray(p, this.focus.p * 7).setY(Math.max(-0.2, p[this.focus.p * 7 + 1])), 0.75); dist = 3.6; high = 1.5 + (p[8] < 0 ? 1.6 : 0); rate = 6 }
       else if (f.over && f.winner >= 0 && this.ended) { at.fromArray(this.b[f.winner].now, CHEST * 7); dist = 3.4; high = 0.9 }
       want = this.now < 0.5 ? 0.5 : 0.14
     } else want = 0.05
     this.ang += dt * want; dist *= wide; const r = Math.min(7.7, dist); a3.set(at.x + Math.sin(this.ang) * r, Math.max(0.6, at.y + high * (dist > 7.7 ? 1 + (dist - 7.7) * 0.22 : 1)), at.z + Math.cos(this.ang) * r); const l = Math.hypot(a3.x, a3.z); if (l > 7.7) { a3.x *= 7.7 / l; a3.z *= 7.7 / l }
-    const k = 1 - Math.exp(-dt * rate); this.from.lerp(a3, k); this.look.lerp(at, 1 - Math.exp(-dt * rate * 1.6)); this.camera.position.copy(this.from); const s = this.shake; this.camera.position.x += (R() - 0.5) * s; this.camera.position.y += (R() - 0.5) * s; this.camera.lookAt(this.look); this.camera.rotateZ((R() - 0.5) * s * 0.1)
+    const k = 1 - Math.exp(-dt * rate); this.wide(dt, f); this.from.lerp(a3, k); this.look.lerp(at, 1 - Math.exp(-dt * rate * 1.6)); this.camera.position.copy(this.from); const s = this.shake; this.camera.position.x += (R() - 0.5) * s; this.camera.position.y += (R() - 0.5) * s; this.camera.lookAt(this.look); this.camera.rotateZ((R() - 0.5) * s * 0.1)
+  }
+  /** Opens the lens when somebody would be out of the picture, closes it slowly afterwards. */
+  private wide(dt: number, f: Fight | null) {
+    const base = this.camera.aspect < 0.8 ? 54 : 40; let need = base
+    if (f && !f.over) { const c = this.camera; c.updateMatrixWorld(); for (const g of f.f) { if (g.dead || g.gone[CHEST]) continue; a3b.fromArray(this.b[g.i].now, CHEST * 7).applyMatrix4(c.matrixWorldInverse); const d = Math.max(1, -a3b.z), t = Math.max((Math.abs(a3b.x) + 0.6) / d / c.aspect, (Math.abs(a3b.y) + 0.9) / d); need = Math.max(need, Math.atan(t * 1.08) * 114.6) } }
+    need = Math.min(base + 34, need); const was = this.camera.fov, to = was + (need - was) * Math.min(1, dt * (need > was ? 14 : 1.2)); if (Math.abs(to - was) > 0.01) { this.camera.fov = to; this.camera.updateProjectionMatrix() }
   }
   /** For the tests and for tuning. */
   get info() { return { calls: this.r.info.render.calls, tris: this.r.info.render.triangles, radius: RADIUS } }

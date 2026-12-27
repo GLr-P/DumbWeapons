@@ -1,6 +1,6 @@
 import type { Weapon } from './weapon.ts'
 import type { Look } from './look.ts'
-export const WINS = 3, SEATS = 4, FIGHT_SECONDS = 150, TYPE_SECONDS = 75, PICK_SECONDS = 25
+export const WINS = 3, SEATS = 4, FIGHT_SECONDS = 200, TYPE_SECONDS = 75, PICK_SECONDS = 25
 export interface Seat { name: string; color: number; look: Look; wins: number; here: boolean; bot: boolean; ready: boolean }
 export type Phase = 'lobby' | 'pick' | 'type' | 'forge' | 'fight' | 'over'
 export interface State { code: string; phase: Phase; round: number; seats: (Seat | null)[]; host: number; left: number; seed: number; weapons: (Weapon | null)[]; winner: number; plain: boolean

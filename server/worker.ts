@@ -7,12 +7,12 @@ type Space = { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Requ
 interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string }
 const IDLE = 30 * 60_000
 export class Room extends DurableObject<Env> {
-  game: Game | null = null; sockets = new Map<string, WebSocket>(); touched = 0; made = 0; timer: ReturnType<typeof setInterval> | null = null
+  game: Game | null = null; sockets = new Map<string, WebSocket>(); touched = 0; timer: ReturnType<typeof setInterval> | null = null
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a websocket', { status: 426 })
     const code = new URL(req.url).pathname.slice(4), [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept()
     const env = this.env as Env
-    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text, this.made++ < 8)))
+    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text)))
     this.touched = Date.now(); this.timer ??= setInterval(() => this.tick(), 1000); let me = '', n = 0, since = Date.now()
     ws.addEventListener('message', (e) => {
       if (typeof e.data !== 'string' || e.data.length > 1000) return
@@ -41,34 +41,34 @@ export class Room extends DurableObject<Env> {
     this.sockets.clear(); if (this.timer) clearInterval(this.timer); this.timer = null; this.game = null
   }
 }
-/** The big cloud model draws best, so it gets 22 seconds. The owner's PC works on the same words meanwhile: it saves the day when the cloud is slow, or out of its free amount. */
-async function build(env: Env, text: string, best: boolean): Promise<unknown> {
-  const pc = local(env, text).then((o) => o ?? Promise.reject(new Error('off'))), cloud = forge(env.AI, text, best); pc.catch(() => 0); cloud.catch(() => 0)
-  if (!best) return Promise.any([pc, cloud])
-  const first = await Promise.race([cloud.catch(() => null), new Promise<null>((r) => setTimeout(r, 22_000, null))])
-  return first ?? Promise.any([pc, cloud])
+/** The owner's PC answers in 2 to 5 seconds and costs nothing, so it goes first. The cloud has a small free amount per day: only when the PC is off, wrong or slow. */
+async function build(env: Env, text: string): Promise<unknown> {
+  const pc = local(env, text).then((o) => o ?? Promise.reject(new Error('off'))); pc.catch(() => 0)
+  const first = await Promise.race([pc.catch(() => null), new Promise<null>((r) => setTimeout(r, 14_000, null))])
+  return first ?? Promise.any([pc, forge(env.AI, text)])
 }
 async function local(env: Env, text: string): Promise<unknown> {
   try {
-    const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify(ask(text).messages) }))
+    const r = await env.HELPERS.get(env.HELPERS.idFromName('pc')).fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify(ask(text, true).messages) }))
     if (r.ok) { const o = read({ response: await r.text() }); if (usable(o)) return o }
   } catch (e) { console.warn('helper', String(e)) }
   return null
 }
 /** The PC calls in and waits for work, so nothing on the home network has to be open. */
 export class Helper extends DurableObject<Env> {
-  ws: WebSocket | null = null; heard = 0; n = 0; jobs = new Map<number, (s: string | null) => void>()
+  ws: WebSocket | null = null; heard = 0; n = 0; last: object = {}; since = 0; jobs = new Map<number, (s: string | null) => void>()
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get('Upgrade') === 'websocket') {
-      const [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept(); try { this.ws?.close(4002, 'replaced') } catch { /* gone */ } this.ws = ws; this.heard = Date.now()
+      const [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept(); try { this.ws?.close(4002, 'replaced') } catch { /* gone */ } this.ws = ws; this.heard = this.since = Date.now()
       ws.addEventListener('message', (e) => { this.heard = Date.now(); if (typeof e.data !== 'string' || e.data.length > 40_000) return; try { const m = JSON.parse(e.data) as { id?: number; text?: string }; if (typeof m.id === 'number') this.jobs.get(m.id)?.(typeof m.text === 'string' && m.text ? m.text : null) } catch { /* not ours */ } })
       const bye = () => { if (this.ws !== ws) return; this.ws = null; for (const f of this.jobs.values()) f(null) }; ws.addEventListener('close', bye); ws.addEventListener('error', bye)
       return new Response(null, { status: 101, webSocket: client } as ResponseInit)
     }
+    if (req.method === 'GET') return Response.json({ on: !!this.ws && Date.now() - this.heard < 50_000, since: this.since && new Date(this.since).toISOString(), heard: this.heard && new Date(this.heard).toISOString(), jobs: this.n, last: this.last })
     // It says hello every 20 seconds. No hello: the PC is asleep or off.
     if (!this.ws || Date.now() - this.heard > 50_000) return new Response('off', { status: 503 })
-    const id = ++this.n, messages = JSON.parse(await req.text()) as unknown
-    const text = await new Promise<string | null>((done) => { const t = setTimeout(() => done(null), 25_000); this.jobs.set(id, (s) => { clearTimeout(t); done(s) }); try { this.ws!.send(JSON.stringify({ id, messages })) } catch { clearTimeout(t); done(null) } }); this.jobs.delete(id)
+    const id = ++this.n, from = Date.now(), messages = JSON.parse(await req.text()) as unknown
+    const text = await new Promise<string | null>((done) => { const t = setTimeout(() => done(null), 25_000); this.jobs.set(id, (s) => { clearTimeout(t); done(s) }); try { this.ws!.send(JSON.stringify({ id, messages })) } catch { clearTimeout(t); done(null) } }); this.jobs.delete(id); this.last = { at: new Date(from).toISOString(), ms: Date.now() - from, size: text?.length ?? 0, text: text?.slice(0, 1500) ?? null }
     return text ? new Response(text) : new Response('no answer', { status: 503 })
   }
 }

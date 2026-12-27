@@ -5,6 +5,7 @@ import { ATTACKS, clean, FAR, TEMPERS } from '../shared/weapon.ts'
 import { ANIMALS, BASES, THINGS } from '../shared/kit.ts'
 import { Game } from '../server/game.ts'
 import { forge } from '../server/ai.ts'
+import { wordy } from '../server/words.ts'
 import { TWISTS, deal, twist } from '../shared/twists.ts'
 import { PLACES } from '../shared/places.ts'
 import { count, KEYS, tidyLook } from '../shared/look.ts'
@@ -42,7 +43,7 @@ test('a match runs to three wins', async () => {
   expect(g.champion()).toBe(true); g.handle('bbbbbbbb', { t: 'next' }); expect(g.phase).toBe('over'); g.handle('aaaaaaaa', { t: 'start' }); expect(g.phase).toBe('pick'); expect(g.twists).toEqual([]); expect(g.seats[0]!.wins).toBe(0)
 })
 test('no AI, slow typers and people who leave never block a round', async () => {
-  const { g, pass } = room(async () => { throw new Error('neurons') }); g.join('aaaaaaaa', 'Alex'); g.join('bbbbbbbb', 'Dad'); g.handle('aaaaaaaa', { t: 'start' }); expect(g.phase).toBe('pick'); pass(26_000); expect(g.twists.length).toBe(1); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'soup' }); await tick(); expect(g.phase).toBe('type'); pass(80_000); expect(g.phase).toBe('fight'); expect(g.seats[0]!.weapon!.name).toBe('soup')
+  const { g, pass } = room(async () => { throw new Error('neurons') }); g.join('aaaaaaaa', 'Alex'); g.join('bbbbbbbb', 'Dad'); g.handle('aaaaaaaa', { t: 'start' }); expect(g.phase).toBe('pick'); pass(26_000); expect(g.twists.length).toBe(1); g.handle('aaaaaaaa', { t: 'weapon', i: 0, text: 'soup' }); await tick(); expect(g.phase).toBe('type'); pass(80_000); expect(g.phase).toBe('fight'); expect(g.seats[0]!.weapon!.name).toMatch(/soup/i)
   g.leave('bbbbbbbb', false); g.handle('aaaaaaaa', { t: 'done', round: 1, winner: 1 }); expect(g.phase).toBe('over'); g.join('bbbbbbbb', 'Dad'); expect(g.seats[1]!.wins).toBe(1); g.leave('bbbbbbbb', true); expect(g.phase).toBe('lobby')
 })
 test('two people on one device, a house dummy, and a full room', () => {
@@ -77,3 +78,10 @@ test('the AI is asked, a bad answer gets a second try, and an empty budget stops
   const good = { response: { weapon: { base: 'axe' } } }, ask = async (l: unknown[]) => { const used: string[] = []; const r = await forge({ run: async (m) => { used.push(m); const x = l.shift(); if (x instanceof Error) throw x; return x } }, 'fish').catch(() => 'failed'); return [r, used] as const }
   const [a, one] = await ask([good]); expect(a).toEqual(good.response); expect(one.length).toBe(1); const [b, two] = await ask([new Error('busy'), good]); expect(b).toEqual(good.response); expect(two[0]).not.toBe(two[1]); const [c, three] = await ask([new Error('4006: neurons'), good]); expect(c).toBe('failed'); expect(three.length).toBe(1)
 })
+test('without AI the weapon is still made of the words, with a funny name', () => {
+  const has = (t: string, ...k: string[]) => { const o = wordy(t, () => 0.3) as { name: string; weapon: { base: string; with: [string][]; ammo?: string; effect: string } }, all = [o.weapon.base, ...o.weapon.with.map((x) => x[0]), o.weapon.ammo, o.weapon.effect]; for (const x of k) expect(all, t).toContain(x); expect(o.name.toLowerCase()).not.toBe(t); expect(clean(o, t).parts.length).toBeGreaterThan(2); return o }
+  has('a trombone full of bees', 'trumpet', 'bee', 'swarm'); has('wet spaghetti whip', 'rope', 'spaghetti', 'goo'); expect(has('a gun that shoots cats', 'rifle', 'cat').weapon.ammo).toBe('cat'); has('sword made of bacon', 'sword', 'bacon'); has('a very angry printer', 'printer'); has('goose', 'goose'); has('frozen lasagna', 'lasagna', 'ice'); has('toaster on a chain', 'toaster', 'flail'); has('blorp', 'fist')
+})
+test('nobody leaves the map, however hard they are hit', () => {
+  for (const [k, p] of PLACES.entries()) { const f = new Fight([W[k], W[(k + 5) % 16]], k * 31 + 5, ['moon'], p.id); let out = 0, top = 0, low = 9; while (f.t < 3.5) { if (Math.floor(f.t * 60) % 70 === 0) for (const g of f.f) for (let i = 0; i < 11; i++) if (!g.gone[i]) g.b[i].setLinvel({ x: k % 2 ? 90 : -60, y: 40, z: 70 }, true); f.step(); f.ev.length = 0; for (const g of f.f) for (let i = 0; i < g.b.length; i++) if (!g.gone[i]) { const c = f.pos(g, i); out = Math.max(out, p.room ? Math.max(Math.abs(c[0]), Math.abs(c[2])) : Math.hypot(c[0], c[2])); top = Math.max(top, c[1]); low = Math.min(low, c[1]) } } f.free(); expect(out, p.id).toBeLessThan(p.room ? p.size : 8.1); expect(top).toBeLessThan(4.7); if (p.room) expect(low).toBeGreaterThan(0) }
+}, 30_000)

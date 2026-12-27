@@ -236,7 +236,22 @@ export class Fight {
     const pairs: [number, number][] = []
     this.q.drainCollisionEvents((a, b, start) => { if (start) pairs.push([a, b]) })
     for (const [a, b] of pairs) this.touch(a, b)
-    this.pit(); this.finish()
+    this.keep(); this.pit(); this.finish()
+  }
+  /** Nothing ever gets through or over a wall, however hard it was hit. The physics alone let fast pieces skip through. */
+  private keep() {
+    const far = this.boxy ? this.R - 0.08 : 8, top = 4.6
+    const hold = (b: R.RigidBody, max: number) => {
+      const t = b.translation(), v = b.linvel(), l = len(v.x, v.y, v.z); let { x, y, z } = t, vx = v.x, vy = v.y, vz = v.z, moved = false, slow = false
+      if (l > max) { const k = max / l; vx *= k; vy *= k; vz *= k; slow = true }
+      const [r, ox, oz] = this.out(x, z)
+      if (r > far) { if (this.boxy) { x = clamp(x, -far, far); z = clamp(z, -far, far) } else { x = ox * far; z = oz * far } const o = vx * ox + vz * oz; if (o > 0) { vx -= ox * o * 1.3; vz -= oz * o * 1.3 } moved = true }
+      if (y > top) { y = top; if (vy > 0) vy = -vy * 0.2; moved = true }
+      if (this.boxy && y < 0.02) { y = 0.05; if (vy < 0) vy = 0; moved = true }
+      if (moved) b.setTranslation({ x, y, z }, true); if (moved || slow) b.setLinvel({ x: vx, y: vy, z: vz }, true)
+    }
+    for (const f of this.f) { for (let p = 0; p < f.b.length; p++) if (!f.gone[p]) hold(f.b[p], p >= WEAPON ? 34 : 17); if (f.pet && !f.pet.dead) hold(f.pet.b, 17) }
+    for (const t of this.things) if (t.b.isValid()) hold(t.b, 17)
   }
   // ---- deciding ----
   private mind(f: Fighter) {
