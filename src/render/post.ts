@@ -3,9 +3,11 @@ import * as THREE from 'three'
 
 const vert = 'varying vec2 u; void main() { u = position.xy * .5 + .5; gl_Position = vec4(position.xy, 0., 1.); }'
 const pass = (frag: string, uniforms: Record<string, THREE.IUniform>) => new THREE.ShaderMaterial({ vertexShader: vert, fragmentShader: 'varying vec2 u; uniform sampler2D t; uniform vec2 px;\n' + frag, uniforms: { t: { value: null }, px: { value: new THREE.Vector2() }, ...uniforms }, depthTest: false, depthWrite: false, toneMapped: false })
-const MIPS = 5, KEY = new URLSearchParams(location.search).has('tv') ? 'dumb.detail.tv' : 'dumb.detail'
+const MIPS = 5, KEY = new URLSearchParams(location.search).has('tv') ? 'dumb.detail2.tv' : 'dumb.detail2'
 /** Levels of effort: sharpness, soft edges, glow. */
-const LEVELS = [{ dpr: 2, aa: 4, glow: true, shine: 0.6 }, { dpr: 1.5, aa: 4, glow: true, shine: 0.5 }, { dpr: 1.25, aa: 2, glow: true, shine: 0.4 }, { dpr: 1, aa: 2, glow: true, shine: 0 }, { dpr: 0.8, aa: 0, glow: false, shine: 0 }]
+const LEVELS = [{ dpr: 2, aa: 4, glow: true, shine: 0.6 }, { dpr: 1.5, aa: 4, glow: true, shine: 0.5 }, { dpr: 1.25, aa: 2, glow: true, shine: 0 }, { dpr: 1, aa: 2, glow: true, shine: 0 }, { dpr: 0.8, aa: 0, glow: true, shine: 0 }, { dpr: 0.65, aa: 0, glow: false, shine: 0 }]
+/** Graphics built into the processor, as in most laptops and phones. */
+const small = (r: THREE.WebGLRenderer) => { try { const g = r.getContext(), e = g.getExtension('WEBGL_debug_renderer_info'), n = String(e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''); return /intel|iris|uhd|radeon(\(tm\))? graphics|vega \d|mali|adreno|swiftshader|basic render/i.test(n) && !/arc.{0,6} [ab]\d{3}/i.test(n) } catch { return false } }
 
 export class Post {
   level = 0
@@ -13,6 +15,7 @@ export class Post {
   least = 0
   private get now() { return Math.max(this.level, this.least) }
   /** How sharp the shine on the floor is, 0 is none. */
+  get low() { return this.now >= 4 }
   get shine() { return LEVELS[this.now].shine }
   get wide() { return this.rt.width } get high() { return this.rt.height }
   private r: THREE.WebGLRenderer; private rt!: THREE.WebGLRenderTarget; private down: THREE.WebGLRenderTarget[] = []; private up: THREE.WebGLRenderTarget[] = []
@@ -41,7 +44,7 @@ void main() {
     this.r = r
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3))
     this.quad = new THREE.Mesh(g, this.first); this.quad.frustumCulled = false; this.scene.add(this.quad)
-    try { this.level = Math.max(0, Math.min(LEVELS.length - 1, +(localStorage.getItem(KEY) ?? 0) || 0)) } catch { /* private mode */ }
+    try { this.level = Math.max(0, Math.min(LEVELS.length - 1, +(localStorage.getItem(KEY) ?? (small(r) ? 2 : 0)) || 0)) } catch { if (small(r)) this.level = 2 }
   }
   size(w: number, h: number) {
     const L = LEVELS[this.now], d = Math.min(L.dpr, devicePixelRatio || 1, Math.max(0.6, Math.sqrt(4.5e6 / (w * h)))), W = Math.max(1, Math.round(w * d)), H = Math.max(1, Math.round(h * d))
@@ -60,7 +63,7 @@ void main() {
   render(s: THREE.Scene, c: THREE.Camera) {
     const r = this.r
     // Shadows move every other frame.
-    r.shadowMap.autoUpdate = false; if ((this.tick = !this.tick)) r.shadowMap.needsUpdate = true
+    r.shadowMap.autoUpdate = false; if (++this.tick % (this.now >= 3 ? 3 : 2) === 0) r.shadowMap.needsUpdate = true
     r.setRenderTarget(this.rt); r.render(s, c)
     if (this.down.length) {
       this.go(this.first, this.rt, this.down[0])
@@ -72,15 +75,19 @@ void main() {
     this.go(this.last, this.rt, null)
   }
   // ---- keep it smooth ----
-  private tick = false; private slow = 0; private n = 0
-  /** Call once a frame during fights. Returns true when it changed how sharp the picture is. */
+  private tick = 0; private n = 0; private slow = 0; private awful = 0; private fine = 0; private failed = -1
+  /** Call once a frame during fights. Returns true when it changed how sharp the picture is. Counts frames instead of time, so a hiccup while loading doesn't matter. */
   watch(dt: number) {
-    if (dt > 0.09 || this.least) return false
-    this.n++; if (dt > 1 / 48) this.slow++
-    if (this.n < 90) return false
-    const bad = this.slow > 40; this.n = this.slow = 0
-    if (!bad || this.level >= LEVELS.length - 1) return false
-    this.level++; try { localStorage.setItem(KEY, String(this.level)) } catch { /* private mode */ }
+    // A longer gap is a tab that was away.
+    if (dt > 0.6 || this.least) return false
+    this.n++; if (dt > 1 / 45) this.slow++; if (dt > 1 / 25) this.awful++
+    if (this.n < 45) return false
+    const { slow, awful } = this; this.n = this.slow = this.awful = 0; let to = this.level
+    if (slow > 24) { this.failed = this.level; to += awful > 24 ? 2 : 1; this.fine = 0 }
+    // Smooth for about 12 seconds: try one step sharper, but never again a step that was too much.
+    else if (slow < 3) { if (++this.fine >= 16) { this.fine = 0; if (to - 1 > this.failed) to-- } } else this.fine = 0
+    to = Math.max(0, Math.min(LEVELS.length - 1, to)); if (to === this.level) return false
+    this.level = to; try { localStorage.setItem(KEY, String(to)) } catch { /* private mode */ }
     return true
   }
 }

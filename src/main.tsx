@@ -162,4 +162,5 @@ render(<App />, document.getElementById('app')!)
 await ready()
 view = new View(document.getElementById('c') as HTMLCanvasElement); Object.assign(window, { view, clean, trim, PRESETS }); shareSound((on) => view.calm(on)); if (new URLSearchParams(location.search).has('lab')) void import('./lab.ts').then((m) => Object.assign(window, m))
 if (!new URLSearchParams(location.search).has('lab')) { if (attract) demo() } else attract = false
-let last = performance.now(); const loop = (n: number) => { requestAnimationFrame(loop); if (!(window as unknown as { hold?: boolean }).hold) view.frame((n - last) / 1000); last = n }; requestAnimationFrame(loop)
+let last = performance.now(); // Never faster than about 60 a second, however fast the screen is. The fight behind the menu gets by with 30, and with 8 while another window is in use.
+const loop = (n: number) => { requestAnimationFrame(loop); const gap = n - last; if (gap < (view.quiet && attract ? (document.hasFocus() ? 28 : 120) : 12.6)) return; if (!(window as unknown as { hold?: boolean }).hold) view.frame(gap / 1000); last = n }; requestAnimationFrame(loop)

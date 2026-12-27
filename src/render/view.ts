@@ -59,8 +59,10 @@ export class View {
     this.scene.add(this.chamber.group, this.gore.group, this.magic.group, this.flash, this.beeMesh); this.size()
   }
   /** Draws less, while a big screen on the same computer needs the graphics card. */
+  /** On weak graphics: no small lamps, and smaller shadows. */
+  private lite() { const low = this.post.low, px = this.post.high < 1100 ? 1024 : 2048; this.scene.traverse((o) => { if (o instanceof THREE.PointLight && o !== this.flash) o.visible = !low; if ((o instanceof THREE.SpotLight || o instanceof THREE.DirectionalLight) && o.castShadow && o.shadow.mapSize.x !== px) { o.shadow.mapSize.set(px, px); o.shadow.map?.dispose(); o.shadow.map = null } }) }
   calm(on: boolean) { const n = on ? 3 : 0; if (this.post.least !== n) { this.post.least = n; this.size() } }
-  size() { const c = this.r.domElement, w = c.clientWidth, h = c.clientHeight; if (!w || !h) return; this.cw = w; this.ch = h; this.post.size(w, h); this.camera.aspect = w / h; this.camera.fov = w / h < 0.8 ? 54 : 40; this.camera.updateProjectionMatrix() }
+  size() { const c = this.r.domElement, w = c.clientWidth, h = c.clientHeight; if (!w || !h) return; this.cw = w; this.ch = h; this.post.size(w, h); if (this.scene) this.lite(); this.camera.aspect = w / h; this.camera.fov = w / h < 0.8 ? 54 : 40; this.camera.updateProjectionMatrix() }
   // ---- fights ----
   /** Moves everything to another place. */
   go(id: string) {
@@ -69,7 +71,7 @@ export class View {
     this.gore.shape = { size: p.size, boxy: !!p.room, wall: home ? WALL : p.room ? p.size : 13 }; this.gore.clear(); this.chamber.floor.clear(); this.post.mood = home || p.id === 'volcano' || p.id === 'moon' ? { shade: '#12203a', dark: 0.6 } : p.id === 'restaurant' ? { shade: '#2a1410', dark: 0.5 } : { shade: '#1a2a3a', dark: 0.32 }
   }
   start(ws: Weapon[], looks: (Look | number)[], seed: number, twists: string[] = [], where = 'stadium') {
-    this.end(); this.go(where); this.gore.clear(); this.chamber.floor.clear(); this.chamber.say('DUMB WEAPONS'); const L = looks.map((l, i) => (typeof l === 'number' ? tidyLook(null, l) : tidyLook(l, i))), f = (this.fight = new Fight(ws, seed, twists, where, L.map((l) => l.dance))); this.big = twists.includes('heads') ? 1.75 : 1; this.lights(twists.includes('dark')); this.props = new Props(f); this.props.trail = (p) => { this.gore.puff(p, { c: '#ff7a1c', hdr: 3, size: 0.5, grow: -0.4, life: 0.35, add: true, spread: 0.12 }, 2); this.gore.puff(p, { c: '#2a2422', size: 0.3, grow: 0.8, life: 0.8, spread: 0.1 }) }; this.props.gone = (p, snow) => { if (this.where.room && this.where.id !== 'bowling') { this.gore.chunk('bit', p, 10, 4, 0.05); this.gore.puff(p, { c: '#8d918c', size: 0.5, grow: 1.2, life: 0.5, speed: 2 }, 8); this.snd(() => sfx.slam(8)) } else if (snow) this.gore.puff(p, { c: '#eef5fb', size: 0.5, grow: 1.2, life: 0.7, speed: 2 }, 8) }; this.scene.add(this.props.group); this.ended = false; this.after = 0; this.acc = 0; this.slow = this.stop = 0; this.slowTo = 1; this.focus = null; this.mode = 'watch'; this.ang = R() * 6
+    this.end(); this.go(where); this.lite(); this.gore.clear(); this.chamber.floor.clear(); this.chamber.say('DUMB WEAPONS'); const L = looks.map((l, i) => (typeof l === 'number' ? tidyLook(null, l) : tidyLook(l, i))), f = (this.fight = new Fight(ws, seed, twists, where, L.map((l) => l.dance))); this.big = twists.includes('heads') ? 1.75 : 1; this.lights(twists.includes('dark')); this.props = new Props(f); this.props.trail = (p) => { this.gore.puff(p, { c: '#ff7a1c', hdr: 3, size: 0.5, grow: -0.4, life: 0.35, add: true, spread: 0.12 }, 2); this.gore.puff(p, { c: '#2a2422', size: 0.3, grow: 0.8, life: 0.8, spread: 0.1 }) }; this.props.gone = (p, snow) => { if (this.where.room && this.where.id !== 'bowling') { this.gore.chunk('bit', p, 10, 4, 0.05); this.gore.puff(p, { c: '#8d918c', size: 0.5, grow: 1.2, life: 0.5, speed: 2 }, 8); this.snd(() => sfx.slam(8)) } else if (snow) this.gore.puff(p, { c: '#eef5fb', size: 0.5, grow: 1.2, life: 0.7, speed: 2 }, 8) }; this.scene.add(this.props.group); this.ended = false; this.after = 0; this.acc = 0; this.slow = this.stop = 0; this.slowTo = 1; this.focus = null; this.mode = 'watch'; this.ang = R() * 6
     f.f.forEach((g, i) => {
       const kit = new Kit(ws[i], L[i], typeof looks[i] === 'number' ? (looks[i] as number) : i), { bot, arm } = kit; this.scene.add(...kit.all)
       const tg = new THREE.BufferGeometry(), N = (ROWS - 1) * FINE + 1; tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 6), 3)); tg.setAttribute('k', new THREE.BufferAttribute(new Float32Array(Array.from({ length: N * 2 }, (_, j) => 1 - Math.floor(j / 2) / (N - 1))), 1)); tg.setAttribute('e', new THREE.BufferAttribute(new Float32Array(Array.from({ length: N * 2 }, (_, j) => 1 - (j % 2))), 1)); const ix: number[] = []; for (let j = 0; j < N - 1; j++) ix.push(j * 2, j * 2 + 1, j * 2 + 2, j * 2 + 1, j * 2 + 3, j * 2 + 2); tg.setIndex(ix)
@@ -111,7 +113,7 @@ export class View {
 
   frame(dt: number) {
     const c = this.r.domElement; if (c.clientWidth !== this.cw || c.clientHeight !== this.ch) this.size()
-    if (this.fight && this.mode === 'watch' && this.post.watch(dt)) this.size()
+    if (this.fight && this.mode === 'watch' && !this.quiet && this.post.watch(dt)) this.size()
     dt = Math.min(dt, 0.05); this.t += dt; let k = this.speed * (this.fight ? PACE : 1)
     if (this.stop > 0) { this.stop -= dt; k *= 0.03 } else if (this.slow > 0) { this.slow -= dt; k *= this.slowTo }
     else this.slowTo = 1
