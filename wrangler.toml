@@ -6,7 +6,7 @@ compatibility_date = "2026-10-01"
 directory = "dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/ws/*", "/helper"]
+run_worker_first = ["/ws/*", "/pic/*", "/helper"]
 
 [ai]
 binding = "AI"

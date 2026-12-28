@@ -4,6 +4,8 @@ import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeom
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import type { Part, Shape } from '../../shared/weapon.ts'
 import { stuff, type Stuff } from './stuff.ts'
+import { painted, picGone } from './painted.ts'
+import type { Pic } from '../../shared/cut.ts'
 
 export const lathe = (pts: [number, number][], n = 22) => new THREE.LatheGeometry(new THREE.SplineCurve(pts.map(([r, y]) => new THREE.Vector2(r, y))).getPoints(26).map((p) => new THREE.Vector2(Math.max(0, p.x), p.y)), n)
 export const at = (g: THREE.BufferGeometry, x: number, y: number, z: number, sx = 1, sy = sx, sz = sx) => g.scale(sx, sy, sz).translate(x, y, z)
@@ -61,7 +63,16 @@ function pieces(p: Part): [THREE.BufferGeometry, string, Part['m']][] {
 /** Anything made of parts, as one mesh per material, so a detailed weapon costs as little to draw as a plain one. With flap, wings stay loose. */
 export class Arm {
   group = new THREE.Group(); mats: Stuff[] = []; wings: { o: THREE.Mesh; s: number }[] = []
-  constructor(parts: Part[], flap = false) {
+  private pic: Pic | null; private map: THREE.Texture | null = null; private since = performance.now()
+  /** With pic: painted. Its parts are what is shown if the picture can't be had. */
+  constructor(parts: Part[], flap = false, pic: Pic | null = null) { this.pic = pic; if (!pic || !this.color()) { this.build(parts, flap); this.group.children.forEach((o) => { o.visible = !pic }) } }
+  /** Swaps the parts for the picture as soon as it is there. Nothing is shown for the first moments, so the weapon doesn't change in front of everybody. */
+  color(): boolean {
+    if (!this.pic || this.map) return true; const p = painted(this.pic)
+    if (!p) { if (picGone(this.pic.id) || performance.now() - this.since > 4000) for (const o of this.group.children) o.visible = true; return false }
+    this.dispose(); this.group.clear(); this.mats = [p.mat]; this.map = p.map; this.group.add(p.mesh); return true
+  }
+  private build(parts: Part[], flap: boolean) {
     const heap = new Map<string, THREE.BufferGeometry[]>(), at = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1), col = new THREE.Color()
     parts.forEach((p, i) => {
       at.compose(new THREE.Vector3(...p.at), new THREE.Quaternion(...p.q), one); const loose = flap && p.s === 'wing'
@@ -73,5 +84,5 @@ export class Arm {
     })
     for (const [k, l] of heap) { const [m, i, s] = k.split(' '), mat = stuff('#ffffff', m as Part['m'], true), o = new THREE.Mesh(mergeGeometries(l)!, mat); o.castShadow = o.receiveShadow = true; this.group.add(o); this.mats.push(mat); if (i) this.wings.push({ o, s: +s }) }
   }
-  dispose() { this.group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose() }); for (const m of this.mats) m.dispose() }
+  dispose() { this.group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose() }); for (const m of this.mats) m.dispose(); this.map?.dispose() }
 }

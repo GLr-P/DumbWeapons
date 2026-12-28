@@ -10,6 +10,7 @@ import { TWISTS, some, twist } from '../shared/twists.ts'
 import { Icon } from './icons.tsx'
 import { FIGHT_SECONDS, WINS, SEATS, type State } from '../shared/net.ts'
 import { hue, View } from './render/view.ts'
+import { fetchPic, keepPics } from './render/painted.ts'
 import { place, PLACES } from '../shared/places.ts'
 import { HILL, MIX, MODES, mode } from '../shared/modes.ts'
 import { random, tidyLook, type Look } from '../shared/look.ts'
@@ -46,6 +47,8 @@ function App() {
   useEffect(() => { if (TV) cast(tvCode ?? newCode()) }, [])
   const stopTimers = () => { timers.current.forEach(clearTimeout); timers.current = [] }
   const out = (why = '') => { link.current?.leave(); link.current = null; stopTimers(); setRoom(null); setS(null); setError(why); setScene({ stage: 'none', at: 0 }); invited.current = null; played.current = ''; history.replaceState(null, '', location.pathname); if (!attract) { attract = true; demo() } }
+  // Painted weapons load while the others are still being made.
+  useEffect(() => { if (!s) return; keepPics(s.pics); for (const id of s.pics) void fetchPic(s.code, id) }, [s?.pics.join()])
   // The show: every weapon under the lamp, then the fight.
   const key = s && (s.phase === 'fight') ? `${s.code}${s.round}.${s.seed}` : ''
   useEffect(() => {
@@ -93,8 +96,8 @@ function App() {
     {!TV && dress === null && s?.phase === 'lobby' && <Lobby s={s} me={me} dress={setDress} send={(m) => link.current?.send(m)} out={() => out()} />}
     {s?.phase === 'pick' && <Pick s={s} me={me} key={'p' + s.round} send={(m) => link.current?.send(m)} />}
     {s?.phase === 'type' && <Type s={s} me={me} key={s.round} send={(m) => link.current?.send(m)} />}
-    {s?.phase === 'forge' && <section class="type"><h2>The AI is building</h2><ul class="wait">{s.seats.map((x, i) => x && <li style={{ '--c': hue(x.look) }}>{x.name}<small>{x.bot && s.by[i] === 'house' ? 'ready' : maker(s.by[i])}</small></li>)}</ul><div class="belt"><i /></div></section>}
-    {scene.stage === 'show' && s?.weapons[scene.at] && <Card key={scene.at} by={maker(s.by[scene.at])} w={s.weapons[scene.at]!} name={s.seats[scene.at]?.name ?? ''} color={hue(s.seats[scene.at]?.look)} />}
+    {s?.phase === 'forge' && <section class="type"><h2>The AI is building</h2><ul class="wait">{s.seats.map((x, i) => x && <li style={{ '--c': hue(x.look) }}>{x.name}<small>{x.bot && s.by[i] === 'house' ? 'ready' : s.art[i] === '...' ? `Being painted by ${MAKERS.cloud}` : maker(s.by[i])}</small></li>)}</ul><div class="belt"><i /></div></section>}
+    {scene.stage === 'show' && s?.weapons[scene.at] && <Card key={scene.at} by={maker(s.by[scene.at]) + (s.art[scene.at] ? `, painted by ${maker(s.art[scene.at])}` : '')} w={s.weapons[scene.at]!} name={s.seats[scene.at]?.name ?? ''} color={hue(s.seats[scene.at]?.look)} />}
     {scene.stage === 'fight' && s && <Hud s={s} />}
     {scene.stage === 'fight' && !over && <div class="kills" aria-live="polite">{kills.map((k) => <p key={k.id}>{k.text}</p>)}</div>}
     {over && s && <section class="over">
@@ -111,7 +114,7 @@ export const MAKERS: Record<string, string> = { pc: 'Desktop', server: 'Home ser
 /** 'pc gemma4:12b' as words. */
 const maker = (by = '') => { const [id, model] = by.split(' '); return MAKERS[id] ? MAKERS[id] + (model ? ` (${model})` : '') : 'Looking for an AI' }
 /** The AIs, best first. The first one that is on gets the work. */
-const Ais = ({ s }: { s: State }) => { const first = s.ai.find((a) => a.on); return s.ai.length ? <ul class="ais" aria-label="AI status">{s.ai.map((a) => <li key={a.id} class={a === first ? 'first' : a.on ? 'on' : ''}><i /><b>{MAKERS[a.id]}</b><span>{!a.on ? (a.id === 'cloud' ? `used up until ${new Date(new Date().setUTCHours(24, 0, 0, 0)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'off') : `${a.model} ${a === first ? 'builds the weapons' : 'on standby'}`}</span></li>)}</ul> : null }
+const Ais = ({ s }: { s: State }) => { const first = s.ai.find((a) => a.on); return s.ai.length ? <ul class="ais" aria-label="AI status">{s.ai.map((a) => <li key={a.id} class={a === first ? 'first' : a.on ? 'on' : ''}><i /><b>{MAKERS[a.id]}</b><span>{!a.on ? (a.id === 'cloud' ? `used up until ${new Date(new Date().setUTCHours(24, 0, 0, 0)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'off') : `${a.model} ${a === first ? 'builds the weapons' : 'on standby'}${a.id === 'cloud' ? ', paints them' : ''}`}</span></li>)}</ul> : null }
 /** What this round is about. */
 function Game({ s }: { s: State }) {
   const m = mode(s.mode), on = (t: number) => s.seats.flatMap((x, i) => (x && s.teams[i] === t ? [x.name] : [])).join(' and ')

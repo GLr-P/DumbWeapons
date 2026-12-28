@@ -1,6 +1,6 @@
 // Asks the AI to turn a few typed words into a weapon. Free on Cloudflare up to a daily amount; when that runs out, the caller falls back to the ready-made ones.
 import { ANIMALS, BACKS, BASES, HATS, SHIELDS, THINGS, find, known } from '../shared/kit.ts'
-import { EFFECTS, MATS, MOVES, PIECES, SHAPES, SPELLS } from '../shared/weapon.ts'
+import { EFFECTS, FAR, MATS, MOVES, PIECES, SHAPES, SPELLS } from '../shared/weapon.ts'
 import { wordy } from './words.ts'
 /** The first has the best ideas but uses about seven times as much (440 of 10,000 neurons per answer) of the free daily amount, so a room gets a limited number of those. */
 export const BEST = '@cf/qwen/qwen3.8-27b', MODEL = '@cf/google/gemma-4-26b-a4b-it'
@@ -172,18 +172,31 @@ export async function quick(text: string, run: (r: Ask) => Promise<unknown>): Pr
   const w = known(own.weapon.base) || Object.hasOwn(BASES, own.weapon.base) && own.weapon.base !== 'fist' || !thing ? own : wordy(`${thing} ${typed}`) as Record<string, any>, gun = !!w.weapon.ammo, pick = (k: string) => (o[k] === undefined ? {} : { [k]: o[k] })
   return { ...w, ...pick('name'), ...pick('line'), ...pick('kill'), ...pick('idea'), weapon: { ...w.weapon, ...(gun ? {} : pick('moves')), ...pick('temper'), ...pick('weight'), ...pick('sharp'), ...(w.weapon.effect === 'none' ? pick('effect') : {}) } }
 }
-/** Invents and draws a weapon in two steps. The parts box is not used: what a drawing lacks is asked for once more. */
-export async function create(text: string, run: (r: Ask) => Promise<unknown>): Promise<unknown> {
-  const say = (system: string, user: string): Ask => ({ ...ask(text), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] })
-  const o = read(await run(say(IDEA, `Loadout: ${JSON.stringify(text)}`))) as Record<string, any>, w = o?.weapon; if (!w || typeof w !== 'object') throw new Error('no idea')
+const say = (system: string, user: string): Ask => ({ ...ask(user), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] })
+/** Hears what the weapon looks like as soon as that is known, so it can be painted while it is still being drawn. aims: mostly shoots. */
+export type Seen = (look: string, aims: boolean) => unknown
+/** Step 1 alone. */
+export async function idea(text: string, run: (r: Ask) => Promise<unknown>) {
+  const o = read(await run(say(IDEA, `Loadout: ${JSON.stringify(text)}`))) as Record<string, any>, w = o?.weapon as Record<string, any>; if (!w || typeof w !== 'object') throw new Error('no idea')
+  return { o, w, look: described(o, text), aims: aimed(w.moves) }
+}
+/** What to paint, from whichever answer an AI gave. */
+export const described = (o: unknown, text: string): string => { text = text.replace(/ \(it must also clearly fit the theme "(.*)"\)$/, ', $1 style'); const x = (o ?? {}) as Record<string, unknown>, l = [x.look, x.plan].find((v) => typeof v === 'string' && v.length > 10) as string | undefined; return l ? `${l} (${text})` : typeof x.object === 'string' && !text.toLowerCase().includes(x.object.toLowerCase()) ? `${text}, as a ${x.object}` : text }
+export const aimed = (moves: unknown) => Array.isArray(moves) && moves.length > 0 && moves.filter((m) => FAR.includes(m)).length * 2 >= moves.length
+/** What stands in for a painted weapon on a screen that can't load the picture: the nearest thing from the box, on a stick. */
+const plain = (text: string): unknown[] => { const k = text.split(/[^a-zA-Z]+/).map((x) => (x.length > 2 ? known(x) : null)).find(Boolean)?.key; return [['cyl', [0.07, 0.95, 0.07], [0, 0.27, 0], [0, 0, 0], '#8a5a33', 'wood'], k ? [k, 0.6, [0, 0.95, 0]] : ['box', [0.42, 0.42, 0.3], [0, 0.9, 0], [0, 0, 0], '#8a9094', 'metal']] }
+/** Invents a weapon and has it painted. Only if nobody paints it (seen gives nothing), it is drawn from shapes. The parts box is not used: what a drawing lacks is asked for once more. */
+export async function create(text: string, run: (r: Ask) => Promise<unknown>, seen?: Seen): Promise<unknown> {
+  const { o, w, look, aims } = await idea(text, run); const art = seen?.(look, aims)
   const more = [...new Set([w.ammo, o.pet?.is, o.off?.base, o.spell?.item, o.armor?.hat].filter((n): n is string => typeof n === 'string' && n.length > 1 && !/^(none|null|undefined|nothing|no)$/i.test(n.trim())).map((n) => n.toLowerCase().trim().slice(0, 40)))].slice(0, 4)
-  const want = `weapon: ${typeof o.look === 'string' ? o.look.slice(0, 700) : text} (the player typed ${JSON.stringify(text)})`, good = (m: unknown): unknown[] | null => { const l = (m as { weapon?: unknown } | null)?.weapon; return Array.isArray(l) && l.length > 4 ? l : null }
+  const want = `weapon: ${typeof o.look === 'string' ? o.look.slice(0, 700) : text} (the player typed ${JSON.stringify(text)})`, good = (m: unknown): unknown[] | null => { const l = (m as { weapon?: unknown } | null)?.weapon; return Array.isArray(l) && l.length > (art ? 1 : 4) ? l : null }
   const draw = async (q: string) => read(await run(say(DRAW, q))) as Record<string, unknown>
-  const [one, two] = await Promise.all([draw(want + refs(`${text} ${o.look ?? ''}`, true)).catch(() => null).then((m) => (good(m) ? m : draw(want))), more.length ? draw(more.join(', ') + refs(more.join(' '), false, 2)).catch(() => null) : null])
+  const shape = async () => (await art) ? { weapon: plain(text) } : draw(want + refs(`${text} ${o.look ?? ''}`, true)).catch(() => null).then((m) => (good(m) ? m : draw(want)))
+  const [one, two] = await Promise.all([shape(), more.length ? draw(more.join(', ') + refs(more.join(' '), false, 2)).catch(() => null) : null])
   const model = good(one); if (!model) throw new Error('no drawing'); delete w.base; delete w.with
   // It sometimes files a bee under "weapon": go by the order they were asked in.
   const made: Record<string, unknown> = {}; Object.entries(two ?? {}).forEach(([k, v], i) => { const n = more.includes(k.toLowerCase()) ? k.toLowerCase() : more[i]; if (n && Array.isArray(v)) made[n] = v })
-  return { ...o, weapon: { ...w, model }, make: made }
+  return { ...o, weapon: { ...w, model }, make: made, ...(art ? { art } : {}) }
 }
 export const ask = (text: string, small = false) => ({ messages: [{ role: 'system', content: small ? SMALL : SYSTEM }, { role: 'user', content: `Loadout: ${JSON.stringify(text)}` }], max_tokens: 3200, max_completion_tokens: 3200, temperature: 0.7, chat_template_kwargs: { enable_thinking: false }, response_format: { type: 'json_object' } })
 /** Finds the JSON in whatever shape this model answers. */
@@ -198,8 +211,8 @@ export function read(r: unknown): unknown {
 /** An answer with something to hold, in the new form or as a plain list of parts. */
 export const usable = (v: unknown) => { const o = v as { parts?: unknown; weapon?: { base?: unknown; model?: unknown } } | null; return !!o && ((Array.isArray(o.parts) && o.parts.length > 1) || typeof o.weapon?.base === 'string' || (Array.isArray(o.weapon?.model) && o.weapon.model.length > 2)) }
 /** The small model costs 60 neurons, the big one 440 of the 10,000 a day. When the first answer is late or bad the other one is asked too and the quickest wins. */
-export async function forge(ai: Ai, text: string, best = false, late = 9000, max = 34_000): Promise<unknown> {
-  let asked = 0; const once = async () => { const big = best === (asked === 1); if (!big) return create(text, (r) => ai.run(MODEL, r)); const o = read(await ai.run(big ? BEST : MODEL, ask(text))); if (!usable(o)) throw new Error('no weapon'); return o }
+export async function forge(ai: Ai, text: string, best = false, late = 9000, max = 34_000, seen?: Seen): Promise<unknown> {
+  let asked = 0; const once = async () => { const big = best === (asked === 1); if (!big) return create(text, (r) => ai.run(MODEL, r), seen); const o = read(await ai.run(big ? BEST : MODEL, ask(text))); if (!usable(o)) throw new Error('no weapon'); return o }
   return new Promise((yes, no) => {
     let open = 0; const go = () => { if (asked >= 2) return; asked++; open++; once().then((o) => { stop(); yes(o) }, (e) => { console.warn('cloud', asked, String(e)); open--; if (/neurons|4006/i.test(String(e))) asked = 2; if (asked < 2) go(); else if (!open) { stop(); no(e) } }) }
     const t = setTimeout(go, late), end = setTimeout(() => no(new Error('too slow')), max), stop = () => { clearTimeout(t); clearTimeout(end) }; go()

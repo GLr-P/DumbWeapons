@@ -14,6 +14,8 @@ export interface State { code: string; phase: Phase; round: number; seats: (Seat
   choice: string; mode: string;
   /** Which AIs there are, best first, and which one makes or made each seat's weapon: 'pc gemma4:12b'. */
   ai: Maker[]; by: string[]
+  /** Who painted each seat's weapon: 'cloud flux-2-klein-4b', '...' while it is being painted, '' if nobody. pics: addresses of finished pictures, so screens can load them early. */
+  art: string[]; pics: string[]
   theme: string; boss: number; teams: number[] }
 export type ToServer = { t: 'join'; token: string; name: string; watch?: boolean; look?: unknown } | { t: 'add'; name: string; look?: unknown } | { t: 'look'; i: number; look: unknown } | { t: 'bot' } | { t: 'kick'; i: number } | { t: 'start' } | { t: 'weapon'; i: number; text: string } | { t: 'done'; round: number; winner: number } | { t: 'vote'; i: number; k: number } | { t: 'next' } | { t: 'mode'; id: string } | { t: 'leave' } | { t: 'ping' }
 export type ToClient = { t: 'state'; s: State; me: number[] } | { t: 'no'; why: string } | { t: 'pong' }

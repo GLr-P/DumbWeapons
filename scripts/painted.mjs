@@ -1,0 +1,14 @@
+// Painted weapons in the game, from pictures made by scripts/lab/pics.mjs: node scripts/painted.mjs name one-0,one-1 [seconds of a fight like 1,3 or -] [phone] [place]   Needs: npx vite preview --port 4199.
+import { chromium } from 'playwright-core'
+import fs from 'node:fs'
+import sharp from 'sharp'
+const [name, list, secs = '-', phone, where = 'stadium'] = process.argv.slice(2), all = list.split(',').map((f) => ({ f, r: fs.existsSync(`shots/pics/${f}.json`) ? JSON.parse(fs.readFileSync(`shots/pics/${f}.json`)) : { idea: { weapon: { moves: ['chop', 'slash'] } }, aims: false }, b: fs.readFileSync(`shots/pics/${f}.jpg`).toString('base64') }))
+const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] }), size = phone === 'phone' ? { width: 390, height: 780 } : { width: 1280, height: 720 }, p = await b.newPage({ viewport: size })
+p.on('pageerror', (e) => console.log('ERR', e.message)); p.on('console', (m) => ['error', 'warning'].includes(m.type()) && !/ReadPixels/.test(m.text()) && console.log(m.type(), m.text().slice(0, 300)))
+await p.goto('http://localhost:4199/?lab'); await p.waitForFunction(() => window.view && window.dressed, null, { timeout: 20000 }); await p.addStyleTag({ content: '#app{display:none}' })
+console.log(await p.evaluate(async (all) => { window.hold = true; window.ws = []; const ms = []; for (const [i, x] of all.entries()) { const o = await window.dressed(window.clean({ ...x.r.idea, weapon: { ...x.r.idea.weapon, base: 'stick' } }, x.f), x.b, 'p' + i, x.r.aims); ms.push(o.ms); window.ws.push(o.w) } return 'made in ms: ' + ms }, all))
+const shot = async (n) => { const f = `shots/${name}-${n}.png`; await p.screenshot({ path: f }); return f }, files = []
+if (secs === '-') for (let i = 0; i < all.length; i++) { await p.evaluate((i) => { const v = window.view; v.show(window.ws[i], i % 4); for (let k = 0; k < 170; k++) v.frame(1 / 60) }, i); files.push(await shot(i)) }
+else { await p.evaluate((where) => { const v = window.view; v.quiet = true; v.start(window.ws, window.ws.map((_, i) => i), 7, [], where) }, where); for (const s of secs.split(',')) { await p.evaluate((s) => { const v = window.view; for (let i = 0; i < 3000 && v.fight.t < +s; i++) v.frame(1 / 60) }, s); files.push(await shot(s)) } console.log(await p.evaluate(() => JSON.stringify({ t: window.view.fight.t, info: window.view.info }))) }
+const w = phone === 'phone' ? 300 : 640, h = Math.round(w * size.height / size.width), cols = phone === 'phone' ? 5 : 3
+await sharp({ create: { width: w * Math.min(cols, files.length), height: h * Math.ceil(files.length / cols), channels: 3, background: '#000' } }).composite(await Promise.all(files.map(async (f, i) => ({ input: await sharp(f).resize(w, h).toBuffer(), left: (i % cols) * w, top: Math.floor(i / cols) * h })))).jpeg({ quality: 88 }).toFile(`shots/${name}.jpg`); await b.close()

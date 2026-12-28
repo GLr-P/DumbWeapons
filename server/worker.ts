@@ -1,21 +1,34 @@
 // Cloudflare side: the pages, one Durable Object per room, and one that keeps the line to the owner's PC, whose graphics card answers faster than the cloud.
 import { DurableObject } from 'cloudflare:workers'
-import { Game } from './game.ts'
-import { forge, create, quick, MODEL, type Ai } from './ai.ts'
+import { Game, type Art } from './game.ts'
+import { aimed, create, described, forge, quick, MODEL, type Ai, type Seen } from './ai.ts'
+import { paint, PAINTER } from './paint.ts'
+import { cut, measure } from '../shared/cut.ts'
 import type { Maker, ToClient, ToServer } from '../shared/net.ts'
 type Space = { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Request): Promise<Response> } }
-interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string }
+interface Env { AI: Ai; ROOMS: Space; HELPERS: Space; HELPER_KEY?: string; ASSETS: { fetch(r: Request): Promise<Response> }; FAKE_AI?: string; NO_PAINT?: string }
 /** What the owner's PC should use. If it doesn't have it, it takes gemma4:12b. */
 const PC_MODEL = 'gemma4:12b'
 const at = (env: Env, id: string) => env.HELPERS.get(env.HELPERS.idFromName(id))
 const IDLE = 30 * 60_000
+/** A picture costs 104 of the 10,000 free neurons a day, so one room can't use them all up. It usually takes 2 to 4 s; after this long the weapon is drawn instead. */
+const PICS = 40, PIC_MS = 9000
 export class Room extends DurableObject<Env> {
   game: Game | null = null; sockets = new Map<string, WebSocket>(); touched = 0; timer: ReturnType<typeof setInterval> | null = null
+  /** Pictures of this round's weapons, only in memory: gone with the round, or with the room. */
+  pics = new Map<string, { jpeg: Uint8Array; at: number }>(); painted = 0
+  private paint: Seen = (look, aims) => Promise.race([this.picture(look, aims), new Promise<null>((r) => setTimeout(r, PIC_MS, null))])
+  private async picture(look: string, aims: boolean): Promise<Art | null> {
+    const env = this.env as Env; if (env.NO_PAINT || this.painted >= PICS || this.game?.ai.some((a) => a.id === 'cloud' && !a.on)) return null; this.painted++
+    try { const jpeg = await paint(env.AI, look, aims), c = cut(jpeg); measure(c, '', aims, 5); return { by: 'cloud ' + PAINTER.split('/').pop(), fit: (weight) => { const id = crypto.randomUUID().replaceAll('-', ''), m = measure(c, id, aims, weight); this.pics.set(id, { jpeg, at: Date.now() }); return m } } }
+    catch (e) { console.warn('paint', String(e)); if (/neurons|4006/i.test(String(e))) void out(env); return null }
+  }
   async fetch(req: Request): Promise<Response> {
+    const pic = new URL(req.url).pathname.match(/^\/pic\/[A-Z]{4}\/([0-9a-f]{32})$/); if (pic) { const p = this.pics.get(pic[1]); return p ? new Response(p.jpeg as unknown as BodyInit, { headers: { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=600' } }) : new Response('No picture', { status: 404 }) }
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a websocket', { status: 426 })
     const code = new URL(req.url).pathname.slice(4), [client, ws] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]; (ws as unknown as { accept(): void }).accept()
     const env = this.env as Env
-    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text, say) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text, say)))
+    this.game ??= new Game(code, (t, m) => { const s = this.sockets.get(t); if (s) this.raw(s, m) }, (text, say) => (env.FAKE_AI ? Promise.reject(new Error('off for tests')) : build(env, text, say, this.paint)))
     this.touched = Date.now(); this.timer ??= setInterval(() => this.tick(), 1000); void this.look(); let me = '', n = 0, since = Date.now()
     ws.addEventListener('message', (e) => {
       if (typeof e.data !== 'string' || e.data.length > 1000) return
@@ -45,27 +58,32 @@ export class Room extends DurableObject<Env> {
     if (this.game && JSON.stringify(l) !== JSON.stringify(this.game.ai)) { this.game.ai = l; this.game.tell() }
   }
   tick() {
-    this.game?.tick(); if (this.sockets.size) void this.look(); if (this.sockets.size ? Date.now() - this.touched < IDLE : Date.now() - this.touched < 120_000) return
+    this.game?.tick(); if (this.pics.size) { const used = this.game?.pics() ?? []; for (const [id, p] of this.pics) if (!used.includes(id) && Date.now() - p.at > 60_000) this.pics.delete(id) }
+    if (this.sockets.size) void this.look(); if (this.sockets.size ? Date.now() - this.touched < IDLE : Date.now() - this.touched < 120_000) return
     for (const ws of this.sockets.values()) { this.raw(ws, { t: 'no', why: 'idle' }); try { ws.close(4001, 'idle') } catch { /* gone */ } }
-    this.sockets.clear(); if (this.timer) clearInterval(this.timer); this.timer = null; this.game = null
+    this.sockets.clear(); if (this.timer) clearInterval(this.timer); this.timer = null; this.game = null; this.pics.clear(); this.painted = 0
   }
 }
 /** The owner's desktop costs nothing and draws well, so it goes first. If it is off, wrong or slow: the cloud, which has a small free amount per day, and the home server, which is slow but never runs out. */
-async function build(env: Env, text: string, say: (by: string) => void): Promise<unknown> {
+async function build(env: Env, text: string, say: (by: string) => void, paint: Seen): Promise<unknown> {
+  const o = await think(env, text, say, paint) as { art?: Promise<unknown>; weapon?: { moves?: unknown } }
+  return { ...o, art: o.art ?? paint(described(o, text), aimed(o.weapon?.moves)) }
+}
+async function think(env: Env, text: string, say: (by: string) => void, paint: Seen): Promise<unknown> {
   let done = false; const at = (by: string) => { if (!done) say(by) }, end = (by: string) => (o: unknown) => { if (!done) { say(by); done = true } return o }
-  at('pc ' + PC_MODEL); const pc = local(env, 'pc', text, (m) => at('pc ' + m)).then((r) => end('pc ' + r.model)(r.o)); pc.catch(() => 0)
+  at('pc ' + PC_MODEL); const pc = local(env, 'pc', text, (m) => at('pc ' + m), paint).then((r) => end('pc ' + r.model)(r.o)); pc.catch(() => 0)
   const first = await Promise.race([pc.catch(() => null), new Promise<null>((r) => setTimeout(r, 20_000, null))]); if (first) return first
   const name = 'cloud ' + MODEL.split('/').pop(); at(name)
-  const cloud = forge(env.AI, text).then(end(name)); let home = ''; cloud.catch((e) => { if (/neurons|4006/i.test(String(e))) void out(env); if (home) at(home) })
+  const cloud = forge(env.AI, text, false, 9000, 34_000, paint).then(end(name)); let home = ''; cloud.catch((e) => { if (/neurons|4006/i.test(String(e))) void out(env); if (home) at(home) })
   // It starts right away, but only counts once the cloud has failed: the cloud draws, this one only writes.
   const server = local(env, 'server', text, (m) => { home = 'server ' + m }); server.catch(() => 0)
   return Promise.any([pc, cloud.catch(() => server.then((r) => end('server ' + r.model)(r.o)))])
 }
 const out = (env: Env) => at(env, 'cloud').fetch(new Request('https://x/out', { method: 'POST' })).catch(() => 0)
-async function local(env: Env, who: 'pc' | 'server', text: string, start: (model: string) => void): Promise<{ o: unknown; model: string }> {
+async function local(env: Env, who: 'pc' | 'server', text: string, start: (model: string) => void, paint?: Seen): Promise<{ o: unknown; model: string }> {
   const line = at(env, who), s = await (await line.fetch(new Request('https://x/'))).json() as { on: boolean; model: string }; if (!s.on) throw new Error(who + ' off'); let model = s.model || (who === 'pc' ? PC_MODEL : ''); start(model)
   const run = async (q: { messages: unknown }) => { const r = await line.fetch(new Request('https://x/job', { method: 'POST', body: JSON.stringify({ messages: q.messages, ...(who === 'pc' ? { model: PC_MODEL } : { wait: 110 }) }) })); if (!r.ok) throw new Error(await r.text()); const m = r.headers.get('x-model'); if (m && m !== 'old helper') model = m; return { response: await r.text() } }
-  try { return { o: await (who === 'pc' ? create : quick)(text, run), model } } catch (e) { console.warn('helper', who, String(e)); throw e }
+  try { return { o: await (who === 'pc' ? create(text, run, paint) : quick(text, run)), model } } catch (e) { console.warn('helper', who, String(e)); throw e }
 }
 /** The PC calls in and waits for work, so nothing on the home network has to be open. */
 export class Helper extends DurableObject<Env> {
@@ -92,6 +110,7 @@ export class Helper extends DurableObject<Env> {
 export default { async fetch(req: Request, env: Env): Promise<Response> {
   const u = new URL(req.url)
   if (u.pathname.startsWith('/ws/')) { const code = u.pathname.slice(4); if (!/^[A-Z]{4}$/.test(code)) return new Response('Bad room', { status: 400 }); const from = req.headers.get('Origin'); if (from && new URL(from).host !== u.host) return new Response('No', { status: 403 }); return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(req) }
+  if (u.pathname.startsWith('/pic/')) { if (req.method !== 'GET' || !/^\/pic\/[A-Z]{4}\/[0-9a-f]{32}$/.test(u.pathname)) return new Response('No picture', { status: 404 }); return env.ROOMS.get(env.ROOMS.idFromName(u.pathname.slice(5, 9))).fetch(req) }
   if (u.pathname === '/helper') { if (!env.HELPER_KEY || req.headers.get('Authorization') !== `Bearer ${env.HELPER_KEY}`) return new Response('No', { status: 403 }); return at(env, u.searchParams.get('who') === 'server' ? 'server' : 'pc').fetch(req) }
   return env.ASSETS.fetch(req)
 } }

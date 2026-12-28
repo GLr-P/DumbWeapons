@@ -1,4 +1,5 @@
 // What a loadout is (weapon, second hand, armor, pet, spell), and how anything the AI answers is turned into one that works. Runs on the server only, so every screen gets the same numbers.
+import type { Pic } from './cut.ts'
 import { BACKS, BASES, HATS, SHIELDS, build, find, isAnimal, known, put, qmul, quat, walker, type Base } from './kit.ts'
 export const SHAPES = ['box', 'ball', 'cyl', 'cone', 'ring', 'tube', 'blade', 'capsule', 'spring', 'star', 'gear', 'spikes', 'eyes', 'teeth', 'wing', 'crystal', 'skull', 'bone', 'chain', 'flame', 'hook', 'bowl', 'horn', 'lathe', 'cut', 'tubing'] as const
 export const MATS = ['metal', 'wood', 'plastic', 'rubber', 'glass', 'stone', 'flesh', 'glow', 'fur', 'gold'] as const
@@ -33,7 +34,13 @@ export interface Weapon {
   idea: number
   ammo: Ammo | null; swarm: string; glow: string
   off: Off | null; armor: Armor | null; pet: Pet | null; spell: Spell | null
+  /** Painted: the parts are only drawn where the picture can't be loaded, and the fight uses the boxes measured from the picture. */
+  pic?: Pic
 }
+/** Damage goes down a little with reach. */
+const far4 = (reach: number) => 1.12 - 0.1 * reach
+/** Puts a painted picture on a finished weapon. */
+export function wear(w: Weapon, pic: Pic, reach: number): Weapon { const k = far4(reach) / far4(w.reach); return { ...w, pic, reach, dmg: r4(w.dmg * k), off: w.off && { ...w.off, dmg: r4(w.off.dmg * k) } } }
 type Raw = Record<string, unknown>
 const obj = (v: unknown): Raw | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Raw) : null)
 const num = (v: unknown, lo: number, hi: number, d: number) => { const n = typeof v === 'number' ? v : parseFloat(String(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d }
@@ -222,7 +229,7 @@ export function clean(raw: unknown, typed: string): Weapon {
 
   const time = 0.62 + weight * 0.065
   // Damage per second comes out about the same for every loadout. Long reach, extra effects, hitting from afar and every extra item cost some of it.
-  const per = (effect === 'none' ? 1.15 : 0.92) * (1.12 - 0.1 * reach) * (kit ? 1 : 0.98) * (0.88 + idea * 0.024)
+  const per = (effect === 'none' ? 1.15 : 0.92) * far4(reach) * (kit ? 1 : 0.98) * (0.88 + idea * 0.024)
   if (off?.kind === 'weapon') off.dmg = r4(7.4 * per * time * share * 0.42); if (pet) pet.dmg = r4(2.7 * (pet.effect === 'none' ? 1.2 : 1)); if (spell) spell.power = r4(spell.effect === 'none' ? 9.5 : 7.8)
   return {
     name: text(o.name, 34, text(typed, 34, 'Mystery stick')), line: text(o.line, 110, 'No further questions.'), kill: text(o.kill, 44, 'beaten to scrap').replace(/[.!]+$/, '').replace(/^(was|were|got) /i, ''), parts, moves, temper, effect,

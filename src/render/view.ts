@@ -24,7 +24,7 @@ const P = (v: V3) => ({ x: v[0], y: v[1], z: v[2] }), R = Math.random, a3 = new 
 class Kit {
   bot: Robot; arm: Arm; off: Arm | null; pet: Arm | null; beam: Beam | null; all: THREE.Object3D[]; 
   constructor(w: Weapon, look: Look, number: number) {
-    this.bot = new Robot(look, number, w.armor); this.arm = new Arm(w.parts); this.off = w.off && new Arm(w.off.parts); this.pet = w.pet && new Arm(w.pet.parts, w.pet.move === 'fly'); this.beam = w.moves.includes('beam') ? new Beam(w.glow) : null
+    this.bot = new Robot(look, number, w.armor); this.arm = new Arm(w.parts, false, w.pic); this.off = w.off && new Arm(w.off.parts); this.pet = w.pet && new Arm(w.pet.parts, w.pet.move === 'fly'); this.beam = w.moves.includes('beam') ? new Beam(w.glow) : null
     this.all = [...this.bot.parts, this.arm.group, ...(this.off ? [this.off.group] : []), ...(this.pet ? [this.pet.group] : []), ...(this.beam ? [this.beam.mesh] : [])]
   }
   /** The model of a physics piece. */
@@ -104,7 +104,7 @@ export class View {
     if (s.dance >= 0) { const d = dance(s.dance, t); turn[1] = new THREE.Quaternion().setFromEuler(new THREE.Euler(d.lean, d.twist, 0)); turn[3] = dir(...d.r[0]); turn[4] = dir(...d.r[1]); turn[5] = dir(...d.l[0]); turn[6] = dir(...d.l[1]); hop = Math.max(0, Math.sin(t * 9)) * 0.1 * d.hop }
     for (let p = 0; p < 11; p++) { q[p] = turn[p]; at[p] = p ? at[PARENT[p]].clone().add(new THREE.Vector3(...BODY[p].par).applyQuaternion(q[PARENT[p]])).sub(new THREE.Vector3(...BODY[p].self).applyQuaternion(q[p])) : new THREE.Vector3(0, 0.975 + hop, 0); s.kit.bot.parts[p].position.copy(at[p]); s.kit.bot.parts[p].quaternion.copy(q[p]) }
     const hand = (f: number, g: THREE.Object3D | undefined, z: number, tilt: number) => { if (!g) return; g.quaternion.setFromEuler(new THREE.Euler(0.12, 0, tilt)); g.position.copy(at[f]).add(a3.set(0, -0.17, 0).applyQuaternion(q[f])).add(a3.set(0, 0, z).applyQuaternion(g.quaternion)) }
-    hand(FARM_R, s.kit.arm.group, 0, 0.62 + br); hand(FARM_L, s.kit.off?.group, s.w.off?.kind === 'shield' ? 0.07 : 0, s.w.off?.kind === 'shield' ? 0 : -0.3 - br)
+    hand(FARM_R, s.kit.arm.group, 0, 0.62 + br); if (s.w.pic?.aims) s.kit.arm.group.quaternion.multiply(qa.setFromAxisAngle(UP, Math.PI / 2)); hand(FARM_L, s.kit.off?.group, s.w.off?.kind === 'shield' ? 0.07 : 0, s.w.off?.kind === 'shield' ? 0 : -0.3 - br)
     if (s.kit.pet && s.w.pet) { s.kit.pet.group.position.set(s.w.pet.move === 'fly' ? 0.72 : 0.85, s.w.pet.move === 'fly' ? 1.75 + Math.sin(t * 4) * 0.06 : s.w.pet.r + Math.max(0, Math.sin(t * 7)) * (s.w.pet.move === 'hop' ? 0.12 : 0.03), 0.3); s.kit.pet.group.rotation.y = Math.sin(t * 2) * 0.3; if (s.w.pet.move === 'fly') s.kit.flap(t) }
     s.kit.bot.face01(0, false, s.dance === -1 && t > 2.2 && t < 3.6, t, 2.6)
   }
@@ -115,6 +115,7 @@ export class View {
   frame(dt: number) {
     const c = this.r.domElement; if (c.clientWidth !== this.cw || c.clientHeight !== this.ch) this.size()
     if (this.fight && this.mode === 'watch' && !this.quiet && this.post.watch(dt)) this.size()
+    for (const b of this.b) b.arm.color(); this.stage?.kit.arm.color()
     dt = Math.min(dt, 0.05); this.t += dt; let k = this.speed * (this.fight ? PACE : 1)
     if (this.stop > 0) { this.stop -= dt; k *= 0.03 } else if (this.slow > 0) { this.slow -= dt; k *= this.slowTo }
     else this.slowTo = 1

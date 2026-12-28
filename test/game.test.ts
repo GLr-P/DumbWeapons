@@ -88,5 +88,5 @@ test('nobody leaves the map, however hard they are hit', () => {
 test('every weapon is invented and drawn by the AI, not picked from the box', async () => {
   const part = (y: number) => ['box', [0.2, 0.3, 0.2], [0, y, 0], [0, 0, 0], '#aa3333', 'metal'], asked: string[] = []
   const o = (await create('a shovel that shoots cats', async (r) => { const s = r.messages[1].content; asked.push(s); return { response: JSON.stringify(asked.length === 1 ? { name: 'Shovel Meow', look: 'a shovel', weapon: { base: 'sword', moves: ['shoot', 'chop'], ammo: 'cat' } } : s.startsWith('weapon') ? { weapon: [0, 0.2, 0.4, 0.6, 0.8].map(part) } : { cat: [part(0), part(0.2)] }) } })) as { weapon: { base?: string; model: unknown[] }; make: Record<string, unknown> }
-  expect(o.weapon.base).toBeUndefined(); expect(o.weapon.model.length).toBe(5); expect(o.make.cat).toBeTruthy(); expect(asked[1]).toContain('shovel: [['); expect(clean(o, 'x').parts.length).toBe(5)
+  expect(o.weapon.base).toBeUndefined(); expect(o.weapon.model.length).toBe(5); expect(o.make.cat).toBeTruthy(); expect(asked.join('\n')).toContain('shovel: [['); expect(clean(o, 'x').parts.length).toBe(5)
 })
